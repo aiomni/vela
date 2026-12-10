@@ -1,7 +1,7 @@
 {
-  "version": "0.0.14",
-  "downloadUrl": "https://github.com/aiomni/vela/releases/download/v0.0.14/Vela-0.0.14-macOS-arm64-locally-signed.dmg",
-  "notesUrl": "https://github.com/aiomni/vela/releases/tag/v0.0.14",
-  "size": 36402121,
-  "checksumUrl": "https://github.com/aiomni/vela/releases/download/v0.0.14/SHA256SUMS-locally-signed"
+  "version": "0.0.16",
+  "downloadUrl": "https://github.com/aiomni/vela/releases/download/v0.0.16/Vela-0.0.16-macOS-arm64-locally-signed.dmg",
+  "notesUrl": "https://github.com/aiomni/vela/releases/tag/v0.0.16",
+  "size": 36658371,
+  "checksumUrl": "https://github.com/aiomni/vela/releases/download/v0.0.16/SHA256SUMS-locally-signed"
 }

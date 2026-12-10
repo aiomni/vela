@@ -289,6 +289,7 @@ function App() {
         {Brand()}
         <div class="footer-links">
           <a href={locale.pipe(map((language) => `${repository}/blob/main/README${language === "en" ? "" : ".zh-CN"}.md`))}>{t("docs")}</a>
+          <a href={`${releasesUrl}/latest`}>{t("latestRelease")}</a>
           <a href={releasesUrl}>{t("otherReleases")}</a>
           <a href={repository}>{t("source")}</a>
         </div>
