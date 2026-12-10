@@ -101,6 +101,18 @@ enum PetShape: String, CaseIterable {
     }
 }
 
+enum PetMenuPosition: String, CaseIterable {
+    case below, left, right
+
+    var title: String {
+        switch self {
+        case .below: L("Below")
+        case .left: L("Left")
+        case .right: L("Right")
+        }
+    }
+}
+
 enum PetDockEdge: String, CaseIterable, Sendable {
     case left
     case right
@@ -543,12 +555,16 @@ final class PetView: NSView {
 }
 
 final class PetPanel: NSPanel {
+    // The controller constrains the visible body and controls. Transparent padding may cross a screen edge.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
 @MainActor
 final class DelayedHelpButton: NSButton {
+    var helpEdge: NSRectEdge = .maxY
     static let helpDelay: TimeInterval = 3
     var helpText = "" {
         didSet { if oldValue != helpText { dismissHelp() } }
@@ -611,7 +627,7 @@ final class DelayedHelpButton: NSButton {
         popover.animates = false
         popover.behavior = .transient
         popover.contentViewController = controller
-        popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
+        popover.show(relativeTo: bounds, of: self, preferredEdge: helpEdge)
         helpPopover = popover
     }
 
@@ -785,6 +801,11 @@ final class PetController {
     let container = HoverPetContainer()
     let materialSurface = LiveMaterialSurface()
     let controls = NSGlassEffectView()
+    private var horizontalControlFrames: [(NSView, NSRect)] = []
+    private(set) var menuPosition: PetMenuPosition
+    private var floatingCanvasOrigin = NSPoint.zero
+    private var verticalControls = false
+    private var menuPopoverEdge: NSRectEdge = .maxY
     var onToggle: (() -> Void)?
     var onModeSelect: ((KeepAwakeMode) -> Void)?
     var onAgentToggle: (() -> Void)?
@@ -866,6 +887,7 @@ final class PetController {
 
     init(defaults: UserDefaults = .standard) throws {
         self.defaults = defaults
+        menuPosition = PetMenuPosition(rawValue: defaults.string(forKey: "petMenuPosition") ?? "") ?? .below
         automaticShape = defaults.bool(forKey: "petShapeAuto")
         edgeSnapEnabled = defaults.object(forKey: Self.edgeSnapPreferenceKey) as? Bool ?? true
         dockedEdge = edgeSnapEnabled
@@ -1023,6 +1045,7 @@ final class PetController {
         settingsButton.target = self
         settingsButton.action = #selector(openSettings)
         bar.addSubview(settingsButton)
+        horizontalControlFrames = bar.subviews.map { ($0, $0.frame) }
         controls.contentView = bar
         refreshBlackoutButton()
         container.addSubview(controls)
@@ -1055,8 +1078,13 @@ final class PetController {
         applyCompanionLayout()
         if defaults.object(forKey: "petX") != nil && defaults.object(forKey: "petY") != nil {
             let savedOrigin = NSPoint(x: defaults.double(forKey: "petX"), y: defaults.double(forKey: "petY"))
-            panel.setFrameOrigin(savedOrigin)
-            fitOnScreen()
+            if isDocked {
+                panel.setFrameOrigin(savedOrigin)
+                fitOnScreen()
+            } else {
+                applyCompanionLayout(center: NSPoint(x: savedOrigin.x + floatingCanvasOrigin.x + view.frame.width / 2,
+                                                     y: savedOrigin.y + floatingCanvasOrigin.y + view.frame.height / 2))
+            }
         } else { resetPosition() }
         setKeepAwakeState(manual: false, holdingAssertion: false)
         setKeepAwakeMode(.display)
@@ -1088,7 +1116,7 @@ final class PetController {
     @objc private func showModeMenu() {
         modeButton.dismissHelp()
         refreshLocalization()
-        modePopover.show(relativeTo: modeButton.bounds, of: modeButton, preferredEdge: .maxY)
+        modePopover.show(relativeTo: modeButton.bounds, of: modeButton, preferredEdge: menuPopoverEdge)
     }
     @objc private func selectModeFromPopover(_ sender: NSButton) {
         guard modeMenu.items.indices.contains(sender.tag),
@@ -1216,6 +1244,8 @@ final class PetController {
         dockTimer?.invalidate()
         dockTimer = nil
         dockAnimationStartedAt = nil
+        menuPosition = .below
+        defaults.removeObject(forKey: "petMenuPosition")
         edgeSnapEnabled = true
         dockedEdge = nil
         dockCollapseProgress = 0
@@ -1418,43 +1448,108 @@ final class PetController {
         return dx * dx + dy * dy
     }
 
-    private func applyCompanionLayout() {
+    func setMenuPosition(_ position: PetMenuPosition) {
+        guard position != menuPosition else { return }
+        container.setControlsVisible(false)
+        menuPosition = position
+        defaults.set(position.rawValue, forKey: "petMenuPosition")
+        applyCompanionLayout()
+        savePosition()
+    }
+
+    private func applyCompanionLayout(center: NSPoint? = nil) {
+        let anchor = center ?? NSPoint(x: panel.frame.minX + view.frame.midX, y: panel.frame.minY + view.frame.midY)
         let activeEdge = isDraggingPet ? nil : dockedEdge
         let area = activeEdge == nil ? nil : dockArea
-        let controlsHeight: CGFloat = 30
-        let bodyBaseline: CGFloat = 1 + controlsHeight + 12
+        let vertical = menuPosition != .below
+        let menuOnLeft = activeEdge.map { $0 == .right } ?? (menuPosition == .left)
+        let thickness: CGFloat = 30
+        let gap: CGFloat = 12
+        let bodyBaseline = 1 + thickness + gap
         let padding = view.drawingPadding
         var size = CGFloat(petSize)
         if let area {
-            // Leave space for the controls and their gap below the drawing canvas.
-            size = min(size, max(1, min(area.width, area.height - 12 - bodyBaseline) - padding))
+            let maxArt = vertical ? min(area.width - bodyBaseline - 3, area.height - 12)
+                                  : min(area.width, area.height - 12 - bodyBaseline)
+            size = min(size, max(1, maxArt - padding))
         }
         let art = size + padding
-        let width = max(Self.controlsWidth + 4, art)
-        controls.frame = NSRect(x: (width - Self.controlsWidth) / 2, y: 1,
-                                width: Self.controlsWidth, height: controlsHeight)
-        // Anchor the bar to the visible body, allowing the transparent animation
-        // canvas to overlap it instead of adding its padding to the visual gap.
-        let scale = size / 259
-        let bottomInset = art / 2 - (view.shapeBounds.maxY - 114.27) * scale
-        let petY = bodyBaseline - bottomInset
-        let panelSize = NSSize(width: width, height: art + petY)
+        let bodyBounds = activeEdge == nil ? view.shapeBounds
+            : view.shapeFrame(at: ProcessInfo.processInfo.systemUptime).path.bounds
+        laidOutBodyBounds = bodyBounds
+        let span = Self.bodyHorizontalSpan(size: Double(size), bodyBounds: bodyBounds, drawingPadding: padding)
+        let sideGap: CGFloat = 8
+        let bodyReach = menuOnLeft ? art - span.minOffset : span.maxOffset
+        let width = vertical ? max(art + 4, 2 + bodyReach + sideGap + thickness + 1) : max(Self.controlsWidth + 4, art)
+        let expandedPetX: CGFloat = menuOnLeft ? width - art - 2 : 2
+        let height: CGFloat
+        let petY: CGFloat
+        if vertical {
+            height = max(Self.controlsWidth + 2, art)
+            petY = (height - art) / 2
+            let menuX = menuOnLeft ? expandedPetX + span.minOffset - sideGap - thickness
+                                   : expandedPetX + span.maxOffset + sideGap
+            controls.frame = NSRect(x: menuX, y: (height - Self.controlsWidth) / 2,
+                                    width: thickness, height: Self.controlsWidth)
+            menuPopoverEdge = menuOnLeft ? .minX : .maxX
+        } else {
+            let bottomInset = art / 2 - (view.shapeBounds.maxY - 114.27) * size / 259
+            petY = bodyBaseline - bottomInset
+            height = art + petY
+            controls.frame = NSRect(x: (width - Self.controlsWidth) / 2, y: 1, width: Self.controlsWidth, height: thickness)
+            menuPopoverEdge = .maxY
+        }
+        if verticalControls != vertical {
+            verticalControls = vertical
+            controls.contentView?.frame = controls.bounds
+            for (control, original) in horizontalControlFrames {
+                control.frame = vertical ? NSRect(x: original.minY, y: Self.controlsWidth - original.maxX,
+                                                   width: original.height, height: original.width) : original
+            }
+        }
+        let panelSize = NSSize(width: width, height: height)
+        let viewX = vertical && activeEdge == nil ? expandedPetX : Self.viewX(for: activeEdge, collapseProgress: dockCollapseProgress,
+                               visualOffset: dockVisualOffset, panelWidth: width, art: art, bodySpan: span)
+        var canvas = NSRect(x: viewX, y: petY, width: art, height: art)
         if let area, let activeEdge {
             let verticalArea = area.insetBy(dx: 0, dy: 6)
             let x = activeEdge == .left ? area.minX : area.maxX - width
             let y = min(max(panel.frame.minY, verticalArea.minY), verticalArea.maxY - panelSize.height)
             let frame = NSRect(origin: NSPoint(x: x, y: y), size: panelSize)
             if panel.frame != frame { panel.setFrame(frame, display: false) }
+        } else if !isDraggingPet, let screen = Self.targetScreen(for: anchor) {
+            floatingCanvasOrigin = canvas.origin
+            let scale = size / 259
+            let body = NSRect(x: anchor.x + (bodyBounds.minX - 114.27) * scale,
+                              y: anchor.y - (bodyBounds.maxY - 114.27) * scale,
+                              width: span.width, height: bodyBounds.height * scale)
+            let area = screen.visibleFrame
+            let fitted = Self.clamped(body, to: area)
+            let origin = NSPoint(x: anchor.x - canvas.midX + fitted.minX - body.minX,
+                                 y: anchor.y - canvas.midY + fitted.minY - body.minY)
+            var menu = controls.frame.offsetBy(dx: origin.x, dy: origin.y)
+            if vertical {
+                if menuOnLeft && menu.minX < area.minX {
+                    menu.origin.x = fitted.maxX + sideGap
+                    menuPopoverEdge = .maxX
+                } else if !menuOnLeft && menu.maxX > area.maxX {
+                    menu.origin.x = fitted.minX - sideGap - menu.width
+                    menuPopoverEdge = .minX
+                }
+            } else if menu.minY < area.minY {
+                menu.origin.y = fitted.maxY + gap
+                menuPopoverEdge = .maxY
+            }
+            menu = Self.clamped(menu, to: area)
+            let frame = NSRect(origin: origin, size: panelSize).union(menu)
+            canvas = canvas.offsetBy(dx: origin.x - frame.minX, dy: origin.y - frame.minY)
+            controls.frame = menu.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            if panel.frame != frame { panel.setFrame(frame, display: false) }
         } else if panel.frame.size != panelSize {
             panel.setContentSize(panelSize)
         }
-        let bodyBounds = activeEdge == nil ? view.shapeBounds
-            : view.shapeFrame(at: ProcessInfo.processInfo.systemUptime).path.bounds
-        laidOutBodyBounds = bodyBounds
-        let span = Self.bodyHorizontalSpan(size: Double(size), bodyBounds: bodyBounds, drawingPadding: padding)
-        let viewX = Self.viewX(for: activeEdge, collapseProgress: dockCollapseProgress,
-                               visualOffset: dockVisualOffset, panelWidth: width, art: art, bodySpan: span)
-        view.frame = NSRect(x: viewX, y: petY, width: art, height: art)
+        view.frame = canvas
+        for button in [powerButton, agentButton, modeButton, blackoutButton, settingsButton] { button.helpEdge = menuPopoverEdge }
         materialSurface.frame = view.frame
         if let edge = activeEdge {
             let sign: CGFloat = edge == .right ? -1 : 1
@@ -1575,7 +1670,6 @@ final class PetController {
         dockVisualOffset = 0
         view.dockHop = 0
         defaults.removeObject(forKey: Self.dockedEdgePreferenceKey)
-        applyCompanionLayout()
         fitOnScreen()
         savePosition()
         if wasDocked { onDockChange?() }
@@ -1746,7 +1840,7 @@ final class PetController {
             fitDockedPanel(in: screen.visibleFrame)
             return
         }
-        panel.setFrame(Self.clamped(panel.frame, to: screen.visibleFrame.insetBy(dx: 6, dy: 6)), display: true)
+        applyCompanionLayout()
     }
 
     func resetPosition() {
@@ -1758,11 +1852,15 @@ final class PetController {
         dockVisualOffset = 0
         applyCompanionLayout()
         panel.setFrameOrigin(NSPoint(x: area.maxX - panel.frame.width - 18, y: area.minY + 18))
+        fitOnScreen()
         savePosition()
     }
 
     func savePosition() {
-        defaults.set(panel.frame.minX, forKey: "petX")
-        defaults.set(panel.frame.minY, forKey: "petY")
+        // Store the unshifted layout origin so old and new positions use the same coordinates.
+        let dx = isDocked ? 0 : view.frame.minX - floatingCanvasOrigin.x
+        let dy = isDocked ? 0 : view.frame.minY - floatingCanvasOrigin.y
+        defaults.set(panel.frame.minX + dx, forKey: "petX")
+        defaults.set(panel.frame.minY + dy, forKey: "petY")
     }
 }

@@ -122,7 +122,11 @@ func verifySettingsControls() {
 
     pet.showIfPreferred()
     precondition(pet.panel.isVisible)
-    verifyModePopoverHover(pet)
+    for position in PetMenuPosition.allCases {
+        pet.setMenuPosition(position)
+        verifyModePopoverHover(pet)
+    }
+    pet.setMenuPosition(.below)
     pet.setVisibilityPreference(false)
     precondition(!pet.panel.isVisible)
     let reopened = try! PetController(defaults: UserDefaults(suiteName: suite)!)
@@ -460,6 +464,40 @@ private func verifyEdgeDocking() {
         let frame = settings.edgeSnapSwitch.convert(settings.edgeSnapSwitch.bounds, to: document)
         precondition(frame.width > 0 && frame.minX >= groups.minX && frame.maxX <= groups.maxX + 1)
     }
+    pet.undockFromEdge()
+    func verifySideGap(menuOnLeft: Bool) {
+        let body = visibleBody().rect
+        let measured = menuOnLeft ? body.minX - pet.controls.frame.maxX : pet.controls.frame.minX - body.maxX
+        precondition(abs(measured - 8) < 0.01, "Unexpected side menu gap: \(measured)")
+    }
+    for position in [PetMenuPosition.left, .right] {
+        let item = settings.menuPositionPicker.itemArray.first { $0.representedObject as? String == position.rawValue }!
+        settings.menuPositionPicker.select(item)
+        _ = settings.menuPositionPicker.sendAction(settings.menuPositionPicker.action, to: settings.menuPositionPicker.target)
+        precondition(pet.menuPosition == position && defaults.string(forKey: "petMenuPosition") == position.rawValue)
+        if let screen = NSScreen.main {
+            pet.panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - pet.view.frame.midX,
+                                             y: screen.visibleFrame.midY - pet.view.frame.midY))
+        }
+        for size in [24.0, 48.0, 96.0, 512.0] {
+            pet.resize(to: size)
+            verifySideGap(menuOnLeft: position == .left)
+            let buttons = [pet.powerButton, pet.agentButton, pet.modeButton, pet.blackoutButton, pet.settingsButton]
+            precondition(zip(buttons, buttons.dropFirst()).allSatisfy { $0.frame.minY > $1.frame.maxY })
+            precondition(buttons.allSatisfy { pet.controls.contentView!.bounds.contains($0.frame) })
+        }
+        for edge in PetDockEdge.allCases {
+            pet.dock(to: edge, collapse: false, suppressHoverAt: nil)
+            pet.container.setControlsVisible(true)
+            pet.completeDockTransition()
+            verifySideGap(menuOnLeft: edge == .right)
+            precondition(pet.container.bounds.contains(pet.controls.frame))
+            pet.undockFromEdge()
+        }
+    }
+    let restored = try! PetController(defaults: defaults)
+    precondition(restored.menuPosition == .right)
+    restored.hide()
     precondition(settings.edgeSnapSwitch.state == .on)
     pet.dock(to: .left, suppressHoverAt: nil)
     settings.edgeSnapSwitch.performClick(nil)
@@ -468,8 +506,43 @@ private func verifyEdgeDocking() {
     let disabled = try! PetController(defaults: UserDefaults(suiteName: suite)!)
     defer { disabled.hide() }
     precondition(!pet.edgeSnapEnabled && !pet.isDocked && !disabled.edgeSnapEnabled && !disabled.isDocked)
+    pet.resize(to: 64)
+    func bodyOnScreen(_ pet: PetController) -> NSRect {
+        let bounds = pet.view.shapeBounds
+        let scale = CGFloat(pet.petSize) / 259
+        return NSRect(x: pet.panel.frame.minX + pet.view.frame.midX + (bounds.minX - 114.27) * scale,
+                      y: pet.panel.frame.minY + pet.view.frame.midY - (bounds.maxY - 114.27) * scale,
+                      width: bounds.width * scale, height: bounds.height * scale)
+    }
+    for screen in NSScreen.screens {
+        let area = screen.visibleFrame
+        for position in [PetMenuPosition.below, .left, .right] {
+            pet.setMenuPosition(position)
+            for right in [false, true] {
+                for top in [false, true] {
+                    let body = bodyOnScreen(pet)
+                    let x = right ? area.maxX - body.width + 3 : area.minX - 3
+                    let y = top ? area.maxY - body.height + 3 : area.minY - 3
+                    pet.panel.setFrameOrigin(NSPoint(x: pet.panel.frame.minX + x - body.minX,
+                                                     y: pet.panel.frame.minY + y - body.minY))
+                    pet.view.onDragEnd?()
+                    let fitted = bodyOnScreen(pet)
+                    precondition(abs(right ? fitted.maxX - area.maxX : fitted.minX - area.minX) < 1 &&
+                                 abs(top ? fitted.maxY - area.maxY : fitted.minY - area.minY) < 1,
+                                 "Companion contour missed the screen corner: \(fitted) in \(area)")
+                    let menu = pet.controls.frame.offsetBy(dx: pet.panel.frame.minX, dy: pet.panel.frame.minY)
+                    precondition(area.insetBy(dx: -1, dy: -1).contains(menu) && !menu.intersects(fitted))
+                    let restored = try! PetController(defaults: defaults)
+                    let reopenedBody = bodyOnScreen(restored)
+                    precondition(abs(reopenedBody.minX - fitted.minX) < 1 && abs(reopenedBody.minY - fitted.minY) < 1)
+                    restored.hide()
+                }
+            }
+        }
+    }
     pet.resetPreferences()
     settings.refresh()
+    precondition(pet.menuPosition == .below && settings.menuPositionPicker.selectedItem?.representedObject as? String == "below")
     precondition(pet.edgeSnapEnabled && !pet.isDocked && pet.dockCollapseProgress == 0 &&
                  settings.edgeSnapSwitch.state == .on)
     print("PASS: screen-edge companion docking, clipped peek hit-testing, hover pop-out, persistence, and reset")
