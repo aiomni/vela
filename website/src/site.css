@@ -22,29 +22,6 @@
 }
 
 :root {
-  color-scheme: light;
-  --paper: #f6f8ff;
-  --surface: #fff;
-  --panel: #edf1fb;
-  --ink: #15213b;
-  --muted: #4b5871;
-  --line: #cfd9ee;
-  --accent: #324cad;
-  --focus: #405cca;
-  --shadow: 0 1.1rem 3rem -1.4rem #253c775e, 0 2px 8px #253c7712;
-  --nav-height: 3.7rem;
-  --nav-top: 0.8rem;
-  --landscape: url("../assets/vela-night.avif");
-  --serif: Newsreader, "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
-  --sans: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --mono: ui-monospace, "SF Mono", Consolas, monospace;
-  background: var(--paper);
-  color: var(--ink);
-  font: 400 1rem/1.55 var(--sans);
-  scroll-behavior: smooth;
-}
-
-:root[data-theme="dark"] {
   color-scheme: dark;
   --paper: #091125;
   --surface: #121d37;
@@ -55,6 +32,16 @@
   --accent: #b0c5ff;
   --focus: #b7c9ff;
   --shadow: 0 1.1rem 3rem -1.4rem #02050ee0, 0 2px 8px #02050e39;
+  --nav-height: 3.7rem;
+  --nav-top: 0.8rem;
+  --landscape: url("../assets/vela-night.avif");
+  --serif: Newsreader, "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
+  --sans: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 1rem/1.55 var(--sans);
+  scroll-behavior: smooth;
 }
 
 * { box-sizing: border-box; }

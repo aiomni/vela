@@ -26,9 +26,6 @@ function savePreference(key, value) {
 }
 
 const locale = new BehaviorSubject(readPreference("vela.site.language") === "zh-CN" ? "zh-CN" : "en");
-const systemTheme = matchMedia("(prefers-color-scheme: dark)");
-const storedTheme = readPreference("vela.site.theme");
-const theme = new BehaviorSubject(storedTheme ?? (systemTheme.matches ? "dark" : "light"));
 const feature = new BehaviorSubject(0);
 const displaysDisconnected = new BehaviorSubject(true);
 const download = new BehaviorSubject(fallback);
@@ -43,9 +40,6 @@ const featureOptions = [
   { glyph: "agent", activeRow: 0 },
   { glyph: "remote", activeRow: 0 },
 ];
-const themeLabel = combineLatest([theme, messages]).pipe(
-  map(([mode, message]) => mode === "dark" ? message.light : message.dark)
-);
 const demo = combineLatest([messages, feature]).pipe(
   map(([message, index]) => message.demos[index])
 );
@@ -61,21 +55,11 @@ locale.subscribe((language) => {
   document.documentElement.lang = language;
   document.title = copy[language].title;
 });
-theme.subscribe((mode) => { document.documentElement.dataset.theme = mode; });
-systemTheme.addEventListener("change", (event) => {
-  if (!readPreference("vela.site.theme")) theme.next(event.matches ? "dark" : "light");
-});
 
 function toggleLanguage() {
   const language = locale.value === "en" ? "zh-CN" : "en";
   locale.next(language);
   savePreference("vela.site.language", language);
-}
-
-function toggleTheme() {
-  const mode = theme.value === "light" ? "dark" : "light";
-  theme.next(mode);
-  savePreference("vela.site.theme", mode);
 }
 
 function Brand() {
@@ -238,9 +222,6 @@ function App() {
           <a class="icon-button github-link" href={repository} aria-label="GitHub" title="GitHub">{icon("github")}</a>
           <button type="button" class="language-button" aria-label={t("language")} title={t("language")} onClick={toggleLanguage}>
             {locale.pipe(map((language) => language === "en" ? "中文" : "EN"))}
-          </button>
-          <button type="button" class="icon-button" aria-label={themeLabel} title={themeLabel} onClick={toggleTheme}>
-            {theme.pipe(map((mode) => icon(mode === "dark" ? "sun" : "moon")))}
           </button>
         </div>
       </div>
