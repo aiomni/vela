@@ -34,6 +34,7 @@
   --shadow: 0 1.1rem 3rem -1.4rem #02050ee0, 0 2px 8px #02050e39;
   --nav-height: 3.7rem;
   --nav-top: 0.8rem;
+  --content-width: min(100% - 4rem, 74rem);
   --landscape: url("../assets/vela-night.avif");
   --serif: Newsreader, "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
   --sans: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -55,7 +56,7 @@ a { color: inherit; text-underline-offset: 0.23em; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
 [hidden] { display: none !important; }
 
-.container { width: min(100% - 4rem, 74rem); margin-inline: auto; }
+.container { width: var(--content-width); margin-inline: auto; }
 main, #how-it-works, #features, #download, #display-demo {
   scroll-margin-top: calc(var(--nav-height) + var(--nav-top) + 1rem);
 }
@@ -96,7 +97,7 @@ main, #how-it-works, #features, #download, #display-demo {
   z-index: 10;
   top: var(--nav-top);
   isolation: isolate;
-  width: min(100% - 2rem, 69rem);
+  width: var(--content-width);
   min-height: var(--nav-height);
   margin: var(--nav-top) auto calc(-1 * (var(--nav-height) + var(--nav-top)));
   border: 1px solid #b9d8ff69;
@@ -926,9 +927,8 @@ small, .release-meta, figcaption {
 }
 
 @media (max-width: 39rem) {
-  :root { --nav-height: 3.3rem; --nav-top: 0.56rem; }
-  .container, .story-section { width: calc(100% - 2.15rem); }
-  .site-header { width: calc(100% - 1.1rem); }
+  :root { --nav-height: 3.3rem; --nav-top: 0.56rem; --content-width: calc(100% - 2.15rem); }
+  .story-section { width: var(--content-width); }
   .header-inner { padding-inline: 0.47rem; gap: 0.22rem; grid-template-columns: auto 1fr auto; }
   nav { justify-content: center; gap: 0; }
   nav a { padding-inline: clamp(0.23rem, 1.5vw, 0.55rem); font-size: 0.75rem; }
