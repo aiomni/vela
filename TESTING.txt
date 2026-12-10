@@ -132,6 +132,11 @@ Intrusive live tests are not routine validation:
   Verify the background begins transparent and reaches solid black at five seconds.
   Replacement virtual displays must appear after the digits finish. The black
   cover must stay on each original screen through preparation without a desktop flash.
+  Start with a lit built-in keyboard. Verify the backlight goes out when the
+  physical outputs disconnect and stays dark during remote input. Wake the
+  displays with local input in both recovery modes. Check that manual brightness
+  and automatic adjustment still work at the authentication screen and after
+  unlock. Repeat with the keyboard initially dark and with countdown cancellation.
   With Vela Privacy Screen selected and the external display arranged to the
   left of the built-in main display, verify there is no wallpaper frame between
   the end of the countdown and physical output disconnect, including when

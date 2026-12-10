@@ -18,3 +18,8 @@ bool APDisplayPowerIsAvailable(void);
 bool APDisplayIsPhysical(CGDirectDisplayID display, bool *physical);
 CGError APConfigureDisplayEnabled(CGDisplayConfigRef configuration, CGDirectDisplayID display, bool enabled);
 CGError APGetAllDisplayList(uint32_t capacity, CGDirectDisplayID *displays, uint32_t *count);
+
+// Optional, non-persistent built-in keyboard brightness adjustment.
+void *APKeyboardBlackoutBegin(void);
+void APKeyboardBlackoutMaintain(void *handle);
+void APKeyboardBlackoutEnd(void *handle);

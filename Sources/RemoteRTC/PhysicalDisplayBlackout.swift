@@ -609,6 +609,8 @@ public enum PhysicalDisplayWatchdog {
         let began = ProcessInfo.processInfo.systemUptime
         var activeSince: TimeInterval?
         var committedSince: TimeInterval?
+        var keyboardBlackout: UnsafeMutableRawPointer?
+        var lastKeyboardCheck: TimeInterval?
         var authenticationRequested = false
         var presentationSince: TimeInterval?
         var reason = "parent-exited"
@@ -631,6 +633,8 @@ public enum PhysicalDisplayWatchdog {
                 if !authenticationRequested {
                     do {
                         try Data().write(to: directory.appendingPathComponent("authentication-requested"), options: .atomic)
+                        APKeyboardBlackoutEnd(keyboardBlackout)
+                        keyboardBlackout = nil
                         authenticationRequested = true
                         input.stop()
                     } catch {
@@ -656,6 +660,15 @@ public enum PhysicalDisplayWatchdog {
             } else {
                 layout.onlyVirtualOnline
             }
+            if active && validTopology && !authenticationRequested {
+                if lastKeyboardCheck == nil {
+                    keyboardBlackout = APKeyboardBlackoutBegin()
+                    lastKeyboardCheck = now
+                } else if let keyboardBlackout, let checked = lastKeyboardCheck, now - checked >= 1 {
+                    APKeyboardBlackoutMaintain(keyboardBlackout)
+                    lastKeyboardCheck = now
+                }
+            }
             if topologySettled && !validTopology {
                 reason = "display-topology-changed"; break
             }
@@ -667,6 +680,7 @@ public enum PhysicalDisplayWatchdog {
             }
             try? await Task.sleep(for: .milliseconds(100))
         }
+        APKeyboardBlackoutEnd(keyboardBlackout)
         var restored = activeSince == nil && !FileManager.default.fileExists(atPath: directory.appendingPathComponent("active").path)
         if !restored {
             try? Data().write(to: directory.appendingPathComponent("recovering"), options: .atomic)
