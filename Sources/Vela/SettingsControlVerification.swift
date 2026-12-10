@@ -304,7 +304,7 @@ private func verifyShortcutRows(defaults: UserDefaults) {
                          "clear action \(action), mask \(mask)")
         }
     }
-        print("PASS: shortcut rows keep text and clear glyph separate for every binding combination")
+    print("PASS: shortcut rows keep text and clear glyph separate for every binding combination")
 }
 
 @MainActor
@@ -320,21 +320,34 @@ private func verifyEdgeDocking() {
     precondition(PetController.detectedSnapEdge(bodyMinX: 1440, bodyMaxX: 1482, in: area) == .right)
     precondition(PetController.detectedSnapEdge(bodyMinX: 400, bodyMaxX: 442, in: area) == nil)
 
+    if let screen = NSScreen.main {
+        let oldX = screen.visibleFrame.maxX - pet.panel.frame.width - 6
+        defaults.set(oldX, forKey: "petX")
+        let legacy = try! PetController(defaults: defaults)
+        precondition(!legacy.isDocked && abs(legacy.panel.frame.minX - oldX) < 0.5,
+                     "An existing free-floating location must survive the upgrade")
+        legacy.hide()
+    }
+
+    func visibleBody() -> (rect: NSRect, expectedWidth: CGFloat) {
+        let artSize = pet.view.frame.width - pet.view.drawingPadding
+        let span = PetController.bodyHorizontalSpan(size: Double(artSize), bodyBounds: pet.view.body.bounds,
+                                                    drawingPadding: pet.view.drawingPadding)
+        let bodyInContainer = NSRect(x: pet.view.frame.minX + span.minOffset, y: pet.view.frame.minY,
+                                     width: span.width, height: pet.view.frame.height)
+        return (bodyInContainer.intersection(pet.container.bounds), PetController.peekWidth(forBodyWidth: span.width))
+    }
+
     for size in [24.0, 48.0, 96.0, 256.0, 512.0] {
         pet.resize(to: size)
         for edge in PetDockEdge.allCases {
             pet.dock(to: edge, collapse: true, suppressHoverAt: nil)
             pet.completeDockTransition()
             precondition(pet.dockedEdge == edge && pet.dockCollapseProgress == 1 && pet.controls.isHidden)
-            let span = PetController.bodyHorizontalSpan(size: pet.petSize, bodyBounds: pet.view.body.bounds,
-                                                        drawingPadding: pet.view.drawingPadding)
-            let bodyInContainer = NSRect(x: pet.view.frame.minX + span.minOffset, y: pet.view.frame.minY,
-                                         width: span.width, height: pet.view.frame.height)
-            let visibleBody = bodyInContainer.intersection(pet.container.bounds)
-            let expectedPeek = PetController.peekWidth(forBodyWidth: span.width)
-            precondition(abs(visibleBody.width - expectedPeek) < 0.5,
-                         "Unexpected peek width \(visibleBody.width) vs \(expectedPeek) at size \(size)")
-            let peekPoint = NSPoint(x: visibleBody.midX, y: pet.view.frame.midY)
+            let peek = visibleBody()
+            precondition(abs(peek.rect.width - peek.expectedWidth) < 0.5,
+                         "Unexpected peek width \(peek.rect.width) vs \(peek.expectedWidth) at size \(size)")
+            let peekPoint = NSPoint(x: peek.rect.midX, y: pet.view.frame.midY)
             precondition(pet.container.hitTest(peekPoint) === pet.view)
             if size <= 96 {
                 let desktopPoint = NSPoint(x: edge == .right ? 6 : pet.container.bounds.maxX - 6, y: pet.view.frame.midY)
@@ -345,6 +358,28 @@ private func verifyEdgeDocking() {
         }
     }
 
+    for edge in PetDockEdge.allCases {
+        pet.hide()
+        pet.setShape(.blob)
+        pet.show()
+        pet.container.stopMonitoring()
+        pet.dock(to: edge, suppressHoverAt: nil)
+        pet.completeDockTransition()
+        pet.setShape(.capsule)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.75))
+        let peek = visibleBody()
+        precondition(!pet.view.isMorphing && abs(peek.rect.width - peek.expectedWidth) < 0.5,
+                     "The docked capsule must remain visible after the shape morph")
+        for size in [NSSize(width: 480, height: 640), NSSize(width: 640, height: 480)] {
+            let smallArea = NSRect(origin: pet.panel.frame.origin, size: size)
+            pet.fitDockedPanel(in: smallArea)
+            precondition(smallArea.contains(pet.panel.frame) && pet.petSize == 512 &&
+                         pet.container.bounds.contains(pet.controls.frame))
+            precondition(edge == .left ? pet.panel.frame.minX == smallArea.minX : pet.panel.frame.maxX == smallArea.maxX)
+        }
+    }
+    pet.hide()
+    pet.setShape(.blob)
     pet.resize(to: 48)
     pet.show()
     pet.container.stopMonitoring()
@@ -366,6 +401,14 @@ private func verifyEdgeDocking() {
     let reopened = try! PetController(defaults: UserDefaults(suiteName: suite)!)
     defer { reopened.hide() }
     precondition(reopened.dockedEdge == .right && reopened.dockCollapseProgress == 1)
+
+    pet.dock(to: .right)
+    pet.completeDockTransition()
+    pet.container.setControlsVisible(true)
+    precondition(!pet.container.controlsVisible, "A dock snap must wait for pointer movement")
+    pet.undockFromEdge()
+    pet.container.setControlsVisible(true)
+    precondition(pet.container.controlsVisible, "Undocking must clear the dock hover suppression")
 
     if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         pet.dock(to: .left, collapse: true, suppressHoverAt: nil)
@@ -400,8 +443,13 @@ private func verifyEdgeDocking() {
         precondition(frame.width > 0 && frame.minX >= groups.minX && frame.maxX <= groups.maxX + 1)
     }
     precondition(settings.edgeSnapSwitch.state == .on)
+    pet.dock(to: .left, suppressHoverAt: nil)
     settings.edgeSnapSwitch.performClick(nil)
     precondition(!pet.edgeSnapEnabled && !pet.isDocked && settings.edgeSnapSwitch.state == .off)
+    pet.toggleDockedEdge()
+    let disabled = try! PetController(defaults: UserDefaults(suiteName: suite)!)
+    defer { disabled.hide() }
+    precondition(!pet.edgeSnapEnabled && !pet.isDocked && !disabled.edgeSnapEnabled && !disabled.isDocked)
     pet.resetPreferences()
     settings.refresh()
     precondition(pet.edgeSnapEnabled && !pet.isDocked && pet.dockCollapseProgress == 0 &&

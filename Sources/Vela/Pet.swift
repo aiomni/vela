@@ -110,10 +110,12 @@ enum PetDockEdge: String, CaseIterable, Sendable {
 final class PetView: NSView {
     let geometry: PetGeometry
     private(set) var body: NSBezierPath
+    private(set) var shapeBounds: NSRect
     var shape = PetShape.blob {
         didSet {
             shapeMorph = nil
             body = geometry.bodyPath(for: shape)
+            shapeBounds = body.bounds
             materialZoom = geometry.materialZoom(for: shape)
             needsDisplay = true
         }
@@ -121,6 +123,7 @@ final class PetView: NSView {
     private var materialZoom: CGFloat = 1
     private var shapeRings: [PetShape: [NSPoint]] = [:]
     private var shapeMorph: ShapeMorphState?
+    var isMorphing: Bool { shapeMorph != nil }
     var animationTime: TimeInterval = 0
     var reduceMotion = false
     private var colorTransition = ColorTransition()
@@ -171,7 +174,9 @@ final class PetView: NSView {
 
     init(geometry: PetGeometry) {
         self.geometry = geometry
-        self.body = geometry.bodyPath()
+        let initialBody = geometry.bodyPath()
+        self.body = initialBody
+        self.shapeBounds = initialBody.bounds
         super.init(frame: .zero)
         toolTip = L("Click to say hello · Drag to move · Right-click for the menu")
         setAccessibilityElement(true)
@@ -216,8 +221,7 @@ final class PetView: NSView {
         guard let morph = shapeMorph else { return (body, targetFace, materialZoom, false) }
         let progress = morph.progress(at: now)
         guard progress < 0.999 else {
-            shapeMorph = nil
-            body = geometry.bodyPath(for: shape)
+            finishShapeMorph()
             return (body, targetFace, materialZoom, false)
         }
         let currentRing = ShapeMorphGeometry.interpolate(morph.fromRing, ring(for: shape), progress)
@@ -225,6 +229,13 @@ final class PetView: NSView {
         let face = ShapeMorphGeometry.interpolate(morph.fromFace, targetFace, progress)
         let interpolatedZoom = morph.fromZoom + (materialZoom - morph.fromZoom) * progress
         return (path, face, max(interpolatedZoom, ShapeMorphGeometry.zoomCovering(currentRing)), true)
+    }
+
+    func finishShapeMorph() {
+        guard isMorphing else { return }
+        shapeMorph = nil
+        body = geometry.bodyPath(for: shape)
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -618,7 +629,9 @@ final class HoverPetContainer: NSView {
     var pet: NSView?
     var controls: NSView?
     weak var hoverPopover: NSPopover?
-    var dockedEdge: PetDockEdge?
+    var dockedEdge: PetDockEdge? {
+        didSet { if dockedEdge == nil { dockSuppressedAt = nil } }
+    }
     var onControlsHidden: (() -> Void)?
     var onControlsVisibilityChange: ((Bool) -> Void)?
     private var tracking: NSTrackingArea?
@@ -626,13 +639,18 @@ final class HoverPetContainer: NSView {
     private var hoverMonitor: Timer?
     private var monitoringEnabled = false
     private var outsideAt: TimeInterval?
-    private var suppressedAt: NSPoint?
-    private var suppressionRadius: CGFloat = 2
+    private var contextSuppressedAt: NSPoint?
+    private var dockSuppressedAt: NSPoint?
     private(set) var controlsVisible = false
 
     func setControlsVisible(_ visible: Bool) {
-        if visible, let suppressedAt, hypot(NSEvent.mouseLocation.x - suppressedAt.x, NSEvent.mouseLocation.y - suppressedAt.y) < suppressionRadius { return }
-        if visible { suppressedAt = nil; suppressionRadius = 2 }
+        if visible {
+            let location = NSEvent.mouseLocation
+            if let contextSuppressedAt, hypot(location.x - contextSuppressedAt.x, location.y - contextSuppressedAt.y) < 2 { return }
+            if let dockSuppressedAt, hypot(location.x - dockSuppressedAt.x, location.y - dockSuppressedAt.y) < 6 { return }
+            contextSuppressedAt = nil
+            dockSuppressedAt = nil
+        }
         dismissal?.invalidate()
         dismissal = nil
         controls?.isHidden = !visible
@@ -672,15 +690,13 @@ final class HoverPetContainer: NSView {
 
     func dismissForContextChange() {
         setControlsVisible(false)
-        suppressedAt = NSEvent.mouseLocation
-        suppressionRadius = 2
+        contextSuppressedAt = NSEvent.mouseLocation
         outsideAt = nil
     }
 
     func dismissForDockSnap(at location: NSPoint = NSEvent.mouseLocation) {
         setControlsVisible(false)
-        suppressedAt = location
-        suppressionRadius = 6
+        dockSuppressedAt = location
         outsideAt = nil
     }
 
@@ -796,6 +812,8 @@ final class PetController {
     private var dockAnimationStartedAt: TimeInterval?
     private var dockExpanding = false
     private var dockVisualOffset: CGFloat = 0
+    private var dockArea: NSRect?
+    private var laidOutBodyBounds = NSRect.zero
     private(set) var automaticShape: Bool
     private(set) var edgeSnapEnabled: Bool
     private(set) var dockedEdge: PetDockEdge?
@@ -850,8 +868,8 @@ final class PetController {
         self.defaults = defaults
         automaticShape = defaults.bool(forKey: "petShapeAuto")
         edgeSnapEnabled = defaults.object(forKey: Self.edgeSnapPreferenceKey) as? Bool ?? true
-        let savedDock = defaults.string(forKey: Self.dockedEdgePreferenceKey)
-        dockedEdge = edgeSnapEnabled ? savedDock.flatMap(PetDockEdge.init(rawValue:)) : nil
+        dockedEdge = edgeSnapEnabled
+            ? defaults.string(forKey: Self.dockedEdgePreferenceKey).flatMap(PetDockEdge.init(rawValue:)) : nil
         dockCollapseProgress = dockedEdge == nil ? 0 : 1
         dockTargetProgress = dockCollapseProgress
         view = PetView(geometry: try PetGeometry.load())
@@ -1033,22 +1051,11 @@ final class PetController {
         view.onDragEnd = { [weak self] in self?.finishCompanionDrag() }
         view.onHover = { [weak self] in self?.container.setControlsVisible(true) }
         view.onHoverExit = { [weak self] in self?.container.scheduleDismissal() }
-        resize(to: petSize)
+        view.shape = PetShape(rawValue: defaults.string(forKey: "petShape") ?? "") ?? .blob
+        applyCompanionLayout()
         if defaults.object(forKey: "petX") != nil && defaults.object(forKey: "petY") != nil {
             let savedOrigin = NSPoint(x: defaults.double(forKey: "petX"), y: defaults.double(forKey: "petY"))
             panel.setFrameOrigin(savedOrigin)
-            if edgeSnapEnabled && savedDock == nil,
-               let screen = Self.targetScreen(for: NSPoint(x: panel.frame.midX, y: panel.frame.midY)) {
-                let area = screen.visibleFrame
-                if savedOrigin.x <= area.minX + 8 || savedOrigin.x + panel.frame.width >= area.maxX - 8 {
-                    let edge: PetDockEdge = (savedOrigin.x - area.minX) <= (area.maxX - (savedOrigin.x + panel.frame.width)) ? .left : .right
-                    dockedEdge = edge
-                    dockCollapseProgress = 1
-                    dockTargetProgress = 1
-                    defaults.set(edge.rawValue, forKey: Self.dockedEdgePreferenceKey)
-                    applyCompanionLayout()
-                }
-            }
             fitOnScreen()
         } else { resetPosition() }
         setKeepAwakeState(manual: false, holdingAssertion: false)
@@ -1058,7 +1065,6 @@ final class PetController {
         view.palette = PetPalette(rawValue: defaults.string(forKey: "petPalette") ?? "") ?? .rainbow
         view.restPalette = PetPalette(rawValue: defaults.string(forKey: "petRestPalette") ?? "")
         view.restColorMode = PetColorMode(rawValue: defaults.string(forKey: "petRestColorMode") ?? "") ?? .solid
-        view.shape = PetShape(rawValue: defaults.string(forKey: "petShape") ?? "") ?? .blob
         view.colorMode = PetColorMode(rawValue: defaults.string(forKey: "petColorMode") ?? "") ?? .solid
         if let mood = defaults.string(forKey: "petMood"), view.geometry.moods[mood] != nil { view.moodOverride = mood }
         if let rgb = defaults.array(forKey: "petCustomColor") as? [Double], rgb.count == 3,
@@ -1130,7 +1136,8 @@ final class PetController {
         applyShape(shapes[(index + 1) % shapes.count])
     }
     private func applyShape(_ shape: PetShape) {
-        view.transition(to: shape, animated: panel.isVisible && !view.reduceMotion)
+        let canAnimate = panel.isVisible && !view.reduceMotion && (dockedEdge == nil || timer != nil)
+        view.transition(to: shape, animated: canAnimate)
         defaults.set(shape.rawValue, forKey: "petShape")
         applyCompanionLayout()
         onPaletteChange?()
@@ -1353,6 +1360,7 @@ final class PetController {
         defaults.set(size, forKey: "petSize")
         applyCompanionLayout()
         fitOnScreen()
+        if isDocked && !isDraggingPet { savePosition() }
     }
 
     static func bodyHorizontalSpan(size: Double, bodyBounds: NSRect,
@@ -1411,23 +1419,39 @@ final class PetController {
     }
 
     private func applyCompanionLayout() {
-        let size = petSize
-        let art = CGFloat(size) + 40
+        let activeEdge = isDraggingPet ? nil : dockedEdge
+        let area = activeEdge == nil ? nil : dockArea
+        let controlsHeight: CGFloat = 30
+        let bodyBaseline: CGFloat = 1 + controlsHeight + 12
+        let padding = view.drawingPadding
+        var size = CGFloat(petSize)
+        if let area {
+            // Leave space for the controls and their gap below the drawing canvas.
+            size = min(size, max(1, min(area.width, area.height - 12 - bodyBaseline) - padding))
+        }
+        let art = size + padding
         let width = max(Self.controlsWidth + 4, art)
         controls.frame = NSRect(x: (width - Self.controlsWidth) / 2, y: 1,
-                                width: Self.controlsWidth, height: 30)
+                                width: Self.controlsWidth, height: controlsHeight)
         // Anchor the bar to the visible body, allowing the transparent animation
         // canvas to overlap it instead of adding its padding to the visual gap.
-        let bodyBounds = view.body.bounds
-        let scale = (art - view.drawingPadding) / 259
-        let bottomInset = art / 2 - (bodyBounds.maxY - 114.27) * scale
-        let petY = controls.frame.maxY + 12 - bottomInset
+        let scale = size / 259
+        let bottomInset = art / 2 - (view.shapeBounds.maxY - 114.27) * scale
+        let petY = bodyBaseline - bottomInset
         let panelSize = NSSize(width: width, height: art + petY)
-        if panel.frame.size != panelSize {
+        if let area, let activeEdge {
+            let verticalArea = area.insetBy(dx: 0, dy: 6)
+            let x = activeEdge == .left ? area.minX : area.maxX - width
+            let y = min(max(panel.frame.minY, verticalArea.minY), verticalArea.maxY - panelSize.height)
+            let frame = NSRect(origin: NSPoint(x: x, y: y), size: panelSize)
+            if panel.frame != frame { panel.setFrame(frame, display: false) }
+        } else if panel.frame.size != panelSize {
             panel.setContentSize(panelSize)
         }
-        let activeEdge = isDraggingPet ? nil : dockedEdge
-        let span = Self.bodyHorizontalSpan(size: size, bodyBounds: bodyBounds, drawingPadding: view.drawingPadding)
+        let bodyBounds = activeEdge == nil ? view.shapeBounds
+            : view.shapeFrame(at: ProcessInfo.processInfo.systemUptime).path.bounds
+        laidOutBodyBounds = bodyBounds
+        let span = Self.bodyHorizontalSpan(size: Double(size), bodyBounds: bodyBounds, drawingPadding: padding)
         let viewX = Self.viewX(for: activeEdge, collapseProgress: dockCollapseProgress,
                                visualOffset: dockVisualOffset, panelWidth: width, art: art, bodySpan: span)
         view.frame = NSRect(x: viewX, y: petY, width: art, height: art)
@@ -1460,13 +1484,10 @@ final class PetController {
     }
 
     func toggleDockedEdge() {
+        guard edgeSnapEnabled else { return }
         if dockedEdge != nil {
             undockFromEdge()
         } else {
-            if !edgeSnapEnabled {
-                edgeSnapEnabled = true
-                defaults.set(true, forKey: Self.edgeSnapPreferenceKey)
-            }
             guard let screen = Self.targetScreen(for: NSPoint(x: panel.frame.midX, y: panel.frame.midY)) else { return }
             let area = screen.visibleFrame
             let edge: PetDockEdge = (panel.frame.midX - area.minX) <= (area.maxX - panel.frame.midX) ? .left : .right
@@ -1476,14 +1497,14 @@ final class PetController {
 
     func dock(to edge: PetDockEdge, on screen: NSScreen? = nil, collapse: Bool = true,
               suppressHoverAt: NSPoint? = NSEvent.mouseLocation) {
+        guard edgeSnapEnabled else { return }
         let changed = dockedEdge != edge
         dockedEdge = edge
         defaults.set(edge.rawValue, forKey: Self.dockedEdgePreferenceKey)
-        applyCompanionLayout()
         if let resolved = screen ?? Self.targetScreen(for: NSPoint(x: panel.frame.midX, y: panel.frame.midY)) {
-            placeDockedPanel(for: edge, in: resolved.visibleFrame)
+            fitDockedPanel(in: resolved.visibleFrame)
         } else {
-            fitOnScreen()
+            applyCompanionLayout()
         }
         savePosition()
         if collapse {
@@ -1492,10 +1513,8 @@ final class PetController {
             } else {
                 container.setControlsVisible(false)
             }
-            syncDockTarget(animated: true)
-        } else {
-            syncDockTarget(animated: true)
         }
+        syncDockTarget(animated: true)
         if changed { onDockChange?() }
     }
 
@@ -1510,7 +1529,7 @@ final class PetController {
         dockTargetProgress = 0
         dockVisualOffset = 0
         view.dockHop = 0
-        defaults.set("none", forKey: Self.dockedEdgePreferenceKey)
+        defaults.removeObject(forKey: Self.dockedEdgePreferenceKey)
         applyCompanionLayout()
         if let area = screen?.visibleFrame {
             let x = previousEdge == .left ? area.minX + 18 : area.maxX - panel.frame.width - 18
@@ -1522,7 +1541,9 @@ final class PetController {
     }
 
     private func beginCompanionDrag() {
-        let oldViewScreenX = panel.frame.minX + view.frame.minX
+        let pointer = NSEvent.mouseLocation
+        let offsetX = (pointer.x - panel.frame.minX - view.frame.minX) / view.frame.width
+        let offsetY = (pointer.y - panel.frame.minY - view.frame.minY) / view.frame.height
         dockTimer?.invalidate()
         dockTimer = nil
         dockAnimationStartedAt = nil
@@ -1532,7 +1553,8 @@ final class PetController {
         dockVisualOffset = 0
         view.dockHop = 0
         applyCompanionLayout()
-        panel.setFrameOrigin(NSPoint(x: oldViewScreenX - view.frame.minX, y: panel.frame.minY))
+        panel.setFrameOrigin(NSPoint(x: pointer.x - view.frame.minX - offsetX * view.frame.width,
+                                     y: pointer.y - view.frame.minY - offsetY * view.frame.height))
     }
 
     private func finishCompanionDrag() {
@@ -1552,7 +1574,7 @@ final class PetController {
         dockTargetProgress = 0
         dockVisualOffset = 0
         view.dockHop = 0
-        defaults.set("none", forKey: Self.dockedEdgePreferenceKey)
+        defaults.removeObject(forKey: Self.dockedEdgePreferenceKey)
         applyCompanionLayout()
         fitOnScreen()
         savePosition()
@@ -1667,16 +1689,20 @@ final class PetController {
         timer?.invalidate()
         timer = nil
         view.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let canAnimate = running && !sleeping && !view.reduceMotion && !dutyAnimationPaused && thermalLevel != .critical
+        if isDocked && !canAnimate { view.finishShapeMorph() }
         if view.reduceMotion && dockTimer != nil { completeDockTransition() }
         else { applyCompanionLayout() }
         updateAutoShape()
-        guard running, !sleeping, !view.reduceMotion, !dutyAnimationPaused,
-              thermalLevel != .critical else { return }
+        guard canAnimate else { return }
         let framesPerSecond: Double = thermalLevel >= .serious ? 12 : 24
         let next = Timer(timeInterval: 1 / framesPerSecond, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.panel.isVisible,
-                      self.panel.occlusionState.contains(.visible) else { return }
+                guard let self, self.panel.isVisible else { return }
+                if self.isDocked && (self.view.isMorphing || self.view.body.bounds != self.laidOutBodyBounds) {
+                    self.applyCompanionLayout()
+                }
+                guard self.panel.occlusionState.contains(.visible) else { return }
                 self.view.animationTime = ProcessInfo.processInfo.systemUptime - self.epoch
                 self.view.needsDisplay = true
             }
@@ -1708,19 +1734,16 @@ final class PetController {
         return frame
     }
 
-    private func placeDockedPanel(for edge: PetDockEdge, in area: NSRect) {
-        let verticalArea = area.insetBy(dx: 0, dy: 6)
-        let x = edge == .left ? area.minX : area.maxX - panel.frame.width
-        let y = min(max(panel.frame.minY, verticalArea.minY),
-                    max(verticalArea.minY, verticalArea.maxY - panel.frame.height))
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
+    func fitDockedPanel(in area: NSRect) {
+        dockArea = area
+        applyCompanionLayout()
     }
 
     func fitOnScreen() {
         let center = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
         guard let screen = Self.targetScreen(for: center) else { return }
-        if edgeSnapEnabled, let edge = dockedEdge, !isDraggingPet {
-            placeDockedPanel(for: edge, in: screen.visibleFrame)
+        if isDocked && !isDraggingPet {
+            fitDockedPanel(in: screen.visibleFrame)
             return
         }
         panel.setFrame(Self.clamped(panel.frame, to: screen.visibleFrame.insetBy(dx: 6, dy: 6)), display: true)

@@ -721,7 +721,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item !== blackoutItem || canBeginCompanionBlackout
+        if item === blackoutItem { return canBeginCompanionBlackout }
+        if item === petDockItem { return pet?.edgeSnapEnabled == true }
+        return true
     }
 
     @objc private func beginCompanionBlackout() {
