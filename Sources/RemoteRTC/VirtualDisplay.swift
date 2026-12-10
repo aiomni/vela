@@ -7,6 +7,7 @@ public final class VirtualDisplay {
     private var handle: APVirtualDisplayRef?
     private let createdID: UInt32
     private let serialNumber: UInt32
+    private var registrationUUID: String?
     public var id: UInt32 {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
@@ -20,17 +21,19 @@ public final class VirtualDisplay {
     public static var isAvailable: Bool { APVirtualDisplayIsAvailable() }
     public var currentSystemID: UInt32 { handle.map(APVirtualDisplayGetID) ?? 0 }
 
-    public convenience init(configuration: VirtualDisplayConfiguration) throws {
-        try self.init(configuration: configuration, physicalSource: nil)
+    public convenience init(configuration: VirtualDisplayConfiguration, role: VirtualDisplayRole = .remote) throws {
+        try self.init(configuration: configuration, physicalSource: nil, role: role)
     }
 
-    init(configuration: VirtualDisplayConfiguration, physicalSource: CGDirectDisplayID?) throws {
+    init(configuration: VirtualDisplayConfiguration, physicalSource: CGDirectDisplayID?, role: VirtualDisplayRole = .remote) throws {
         let needsPhysicalMode = physicalSource != nil && (try? configuration.validate()) == nil
         if !needsPhysicalMode { try configuration.validate() }
         guard Self.isAvailable else { throw RemoteError.message("This system does not support Vela virtual displays.") }
-        let serial = UInt32.random(in: 1...UInt32.max)
         guard let width = UInt32(exactly: configuration.width), let height = UInt32(exactly: configuration.height) else {
             throw RemoteError.message("The system did not provide the requested virtual display mode.")
+        }
+        guard let serial = VirtualDisplayRegistration.reserve(role: role, physical: physicalSource) else {
+            throw RemoteError.message("The virtual display identity is unavailable. Try again after the display transition.")
         }
         let created: APVirtualDisplayRef?
         if needsPhysicalMode, let physicalSource {
@@ -39,9 +42,11 @@ public final class VirtualDisplay {
             created = APVirtualDisplayCreate(width, height, configuration.hiDPI, serial)
         }
         guard let handle = created else {
+            VirtualDisplayRegistration.releaseUnused(serial)
             throw RemoteError.message("The system could not create a virtual display. Existing displays remain connected.")
         }
         self.handle = handle; self.createdID = APVirtualDisplayGetID(handle); self.serialNumber = serial; self.configuration = configuration
+        registrationUUID = VirtualDisplayRegistration.remember(id: createdID, serial: serial)
     }
 
     /// WindowServer may initially select a generated 1x mode even for a HiDPI
@@ -50,6 +55,7 @@ public final class VirtualDisplay {
         for _ in 0..<40 {
             guard handle != nil, mayConfigure() else { throw RemoteError.message("Virtual display creation canceled.") }
             let target = id
+            if registrationUUID == nil { registrationUUID = VirtualDisplayRegistration.remember(id: target, serial: serialNumber) }
             let serial = serialNumber
             let requestedMode = configuration
             if try await DisplayConfigurationQueue.perform({
@@ -104,11 +110,14 @@ public final class VirtualDisplay {
 
     public func close() {
         guard let handle else { return }
-        self.handle = nil; APVirtualDisplayDestroy(handle)
+        let uuid = registrationUUID ?? VirtualDisplayRegistration.remember(id: APVirtualDisplayGetID(handle), serial: serialNumber)
+        self.handle = nil
+        APVirtualDisplayDestroy(handle)
+        VirtualDisplayRegistration.retire(serial: serialNumber, uuid: uuid)
     }
 
-    deinit {
-        // A CoreGraphics virtual screen is process-owned; release also removes it.
-        if let handle { APVirtualDisplayDestroy(handle) }
-    }
+    isolated deinit { close() }
+
+    public static func retryRegistrationCleanupAfterLaunch() { VirtualDisplayRegistration.retryAfterLaunch() }
+    public static func finishRegistrationCleanup() async { await VirtualDisplayRegistration.drain() }
 }

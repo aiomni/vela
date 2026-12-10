@@ -27,7 +27,9 @@ let package = Package(
         .target(name: "RemoteNetworkBridge"),
         .target(name: "RemoteCore", dependencies: ["RemoteNetworkBridge"]),
         .target(name: "RemoteDisplayBridge", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("Foundation")]),
-        .target(name: "RemoteRTC", dependencies: ["RemoteCore", "RemoteDisplayBridge", .product(name: "WebRTC", package: "WebRTC")],
+        .target(name: "ColorSyncCleanupShared"),
+        .executableTarget(name: "VelaColorSyncCleanup", dependencies: ["ColorSyncCleanupShared"], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "RemoteRTC", dependencies: ["RemoteCore", "RemoteDisplayBridge", "ColorSyncCleanupShared", .product(name: "WebRTC", package: "WebRTC")],
                 swiftSettings: [.swiftLanguageMode(.v5)]),
         .target(name: "RemoteServer", dependencies: ["RemoteCore", "RemoteRTC",
             .product(name: "NIOCore", package: "swift-nio"),
@@ -37,10 +39,10 @@ let package = Package(
             .product(name: "NIOSSL", package: "swift-nio-ssl")],
             resources: [.copy("Web")], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "VelaConnect", dependencies: ["VelaLocalization", "RemoteCore", "RemoteRTC"], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "Vela", dependencies: ["VelaLocalization", "LidServiceShared", "RemoteCore", "RemoteServer", "AppUpdateCore"], resources: [.copy("Assets")]),
+        .executableTarget(name: "Vela", dependencies: ["ColorSyncCleanupShared", "RemoteRTC", "VelaLocalization", "LidServiceShared", "RemoteCore", "RemoteServer", "AppUpdateCore"], resources: [.copy("Assets")]),
         .testTarget(name: "VelaLocalizationTests", dependencies: ["VelaLocalization", "RemoteCore"]),
         .testTarget(name: "AppUpdateCoreTests", dependencies: ["AppUpdateCore"]),
         .testTarget(name: "RemoteCoreTests", dependencies: ["RemoteCore"]),
-        .testTarget(name: "RemoteServerTests", dependencies: ["RemoteServer"])
+        .testTarget(name: "RemoteServerTests", dependencies: ["RemoteServer", "ColorSyncCleanupShared"])
     ]
 )

@@ -164,6 +164,13 @@ Intrusive live tests are not routine validation:
   in companion-window-layout against an independent WindowServer readback.
   For a fullscreen move also verify re-entry on the destination. Split View
   should stay intact. Check the explicit reason for each unmatched window.
+  Before enabling virtual display cleanup, verify a privacy-screen cycle and
+  app quit do not request administrator authorization for cleanup. Enable the
+  service in Awake settings and approve it in Login Items if prompted. Quit
+  Vela and run the approved signed bundle's round-trip check on a visible desktop:
+    /Applications/Vela.app/Contents/MacOS/Vela --colorsync-cleanup-probe
+  The probe creates and closes one small virtual output twice, checking UUID
+  reuse and registry removal. Check that physical display registrations remain.
   Verify local input cannot trigger restoration while preparing displays. After
   physical displays disconnect, the active state must allow local input to restore
   them immediately.

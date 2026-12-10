@@ -57,6 +57,7 @@ if [[ -z "$offline_check" ]]; then
 fi
 swift build -c "$configuration" --product "$product"
 if [[ "$product" == "Vela" ]]; then
+    swift build -c "$configuration" --product VelaColorSyncCleanup
     swift build -c "$configuration" --product VelaConnect
 fi
 binary_dir="$(swift build -c "$configuration" --show-bin-path)"
@@ -72,6 +73,17 @@ cp "$info_plist" "$app_dir/Contents/Info.plist"
 apply_bundle_version "$app_dir/Contents/Info.plist"
 cp -R "$binary_dir/Vela_VelaLocalization.bundle" "$app_dir/Contents/Resources/"
 if [[ "$product" == "Vela" ]]; then
+    helper_id=app.aiomni.awakepet.colorsync-cleanup
+    helper="$app_dir/Contents/Library/LaunchServices/VelaColorSyncCleanup"
+    daemon_dir="$app_dir/Contents/Library/LaunchDaemons"
+    mkdir -p "${helper:h}" "$daemon_dir"
+    cp "$binary_dir/VelaColorSyncCleanup" "$helper"
+    cp "Resources/$helper_id.plist" "$daemon_dir/"
+    plutil -lint "$daemon_dir/$helper_id.plist"
+    if [[ -z "$offline_check" ]]; then
+        codesign --force "${remote_signing_options[@]}" "${signing_keychain_options[@]}" --identifier "$helper_id" --sign "$signing_identity" "$helper"
+        codesign --verify --strict "$helper"
+    fi
     cp -R "$binary_dir/Vela_Vela.bundle" "$app_dir/Contents/Resources/"
     "$binary_dir/Vela" --generate-iconset "$PWD/.build/Vela.iconset"
     iconutil --convert icns "$PWD/.build/Vela.iconset" --output "$app_dir/Contents/Resources/Vela.icns"

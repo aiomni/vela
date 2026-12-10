@@ -329,6 +329,7 @@ public final class RemoteHostService {
         rememberedSessions.removeAll()
         releasePower(); lastDisconnected = nil
         await oldServer?.stop()
+        if restoreCompanion { await VirtualDisplay.finishRegistrationCleanup() }
         status.state = "stopped"; status.message = "Remote control is off"; status.addresses = []
     }
     public func disconnect() async {
@@ -415,6 +416,7 @@ public final class RemoteHostService {
         operationInFlight = true
         defer { operationInFlight = false }
         try? await blackout.recoverPreviousSession(allowLock: false)
+        VirtualDisplay.retryRegistrationCleanupAfterLaunch()
     }
 
     private func closeRemoteVirtualDisplay() {
@@ -860,7 +862,7 @@ public final class RemoteHostService {
         try await coverDisplayTransition?(mode)
         guard mayCommit() else { throw RemoteError.message("Virtual display creation canceled.") }
         do {
-            let display = try VirtualDisplay(configuration: mode)
+            let display = try VirtualDisplay(configuration: mode, role: .companionPrivacy)
             companionAuthenticationDisplay = display
             try await display.prepare(mayConfigure: mayCommit)
             return display
@@ -872,7 +874,7 @@ public final class RemoteHostService {
             closeCompanionAuthenticationDisplay()
             try await coverDisplayTransition?(fallback)
             guard mayCommit() else { throw RemoteError.message("Virtual display creation canceled.") }
-            let replacement = try VirtualDisplay(configuration: fallback)
+            let replacement = try VirtualDisplay(configuration: fallback, role: .companionPrivacy)
             companionAuthenticationDisplay = replacement
             try await replacement.prepare(mayConfigure: mayCommit)
             record("companion-privacy-mode-fallback", ["width": String(fallback.width), "height": String(fallback.height)])
@@ -1036,7 +1038,7 @@ public final class RemoteHostService {
         defer { operationInFlight = false }
         let revision = connectionRevision
         do {
-            let display = try VirtualDisplay(configuration: .init(width: 2560, height: 1440, hiDPI: true))
+            let display = try VirtualDisplay(configuration: .init(width: 2560, height: 1440, hiDPI: true), role: .remotePrivacy)
             let mayConfigure = {
                 let current = DesktopSessionSnapshot.current()
                 let virtualIDs = Set([display.id, self.privacyDisplay?.id, self.virtualDisplay?.id].compactMap { $0 })

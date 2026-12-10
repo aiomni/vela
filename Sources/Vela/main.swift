@@ -40,6 +40,11 @@ if let index = CommandLine.arguments.firstIndex(of: "--remote-display-watchdog")
     app.setActivationPolicy(.prohibited)
     Task { @MainActor in exit(await PhysicalDisplayWatchdog.run(directory: URL(fileURLWithPath: CommandLine.arguments[index+1]))) }
     app.run()
+} else if CommandLine.arguments.contains("--colorsync-cleanup-probe") {
+    guard !hasAnotherVelaInstance() else { fputs("Quit Vela before running the display probe.\n", stderr); exit(2) }
+    app.setActivationPolicy(.prohibited)
+    Task { @MainActor in exit(await runColorSyncCleanupProbe()) }
+    app.run()
 } else if CommandLine.arguments.contains("--replacement-mode-probe") {
     app.setActivationPolicy(.prohibited)
     Task { @MainActor in exit(await runReplacementModeProbe()) }

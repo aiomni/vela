@@ -149,6 +149,8 @@ In the browser, open **Mouse and touch** and choose **Trackpad** to use a dedica
 
 ## Virtual and physical displays
 
+Vela reuses display identities for remote desktops, privacy screens and each physical screen’s replacement. After a virtual display goes offline, Vela asks ColorSync to unregister that display and verifies removal. Enable **Virtual display cleanup** under **Settings → Awake** and approve the background service once in macOS. Until approved, Vela keeps unfinished cleanup for retry. Restoring a display and quitting Vela never request administrator authorization for cleanup.
+
 In the web client, **Display** opens a grid of available physical and virtual displays. Select a thumbnail to switch the main stream. The current display reuses its video for the thumbnail, and other displays refresh in turn while the overview is open. Thumbnails pause on lock, and private sessions only show the isolated virtual display.
 
 Use **Add virtual display** in the overview to create and select the remote display, or **Remove virtual display** to close it. There are 18 presets, including 13 portrait sizes grouped for phones, tablets, and higher resolutions, plus custom dimensions. For a phone, try 1080 × 2400 with HiDPI for a logical desktop of 540 × 1200. The maximum pixel budget is 3840 × 2160, including portrait layouts. HiDPI uses half-sized logical dimensions in each direction and requires at least 640 × 480 landscape or 480 × 640 portrait desktop points. The Quality panel shows actual received dimensions.

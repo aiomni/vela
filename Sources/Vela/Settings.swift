@@ -1,6 +1,8 @@
 import VelaLocalization
 import AppKit
 import ServiceManagement
+import ColorSyncCleanupShared
+import RemoteRTC
 
 @MainActor
 final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate {
@@ -20,6 +22,8 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     let inputMonitoringButton = NSButton(title: L("Open settings…"), target: nil, action: nil)
     private let inputMonitoringStatus = SettingsStyle.note("")
     let watchModeButton = NSPopUpButton()
+    private let cleanupButton = NSButton()
+    private var cleanupEnabled = false
     let blackoutRecoveryButton = NSPopUpButton()
     private let privacyIdleButtons = Dictionary(uniqueKeysWithValues: PrivacyScreenPowerSource.allCases.map { ($0, NSPopUpButton()) })
     let sizeBar = PetSizeProgressBar()
@@ -114,6 +118,8 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         watchModeButton.target = self
         watchModeButton.action = #selector(watchModeChanged)
         watchModeButton.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        cleanupButton.target = self
+        cleanupButton.action = #selector(enableCleanup)
         blackoutRecoveryButton.target = self
         blackoutRecoveryButton.action = #selector(blackoutRecoveryChanged)
         for option in BlackoutRecoveryPreference.allCases {
@@ -213,7 +219,8 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
             durationHint, idleHint,
             SettingsStyle.heading(L("Display blackout")),
             SettingsStyle.group([SettingsStyle.row(L("When restoring physical displays"), blackoutRecoveryButton)] +
-                PrivacyScreenPowerSource.allCases.map { SettingsStyle.row($0.label, privacyIdleButtons[$0]!) }),
+                PrivacyScreenPowerSource.allCases.map { SettingsStyle.row($0.label, privacyIdleButtons[$0]!) } +
+                [SettingsStyle.row(L("Virtual display cleanup"), cleanupButton)]),
             SettingsStyle.heading(L("Permissions")),
             SettingsStyle.group([SettingsStyle.row(L("Input Monitoring"), inputMonitoringButton,
                 detail: inputMonitoringStatus)]),
@@ -316,7 +323,28 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         onWatchMode?(mode)
     }
 
+    private func refreshCleanup() {
+        let status = CleanupService.daemon.status
+        cleanupButton.title = status == .enabled ? L("Enabled") :
+            status == .requiresApproval ? L("Open Login Items settings…") : L("Enable cleanup…")
+        cleanupButton.isEnabled = status != .enabled
+        if !cleanupEnabled && status == .enabled { VirtualDisplay.retryRegistrationCleanupAfterLaunch() }
+        cleanupEnabled = status == .enabled
+    }
+
+    @objc private func enableCleanup() {
+        let daemon = CleanupService.daemon
+        do {
+            if daemon.status != .requiresApproval && daemon.status != .enabled { try daemon.register() }
+        } catch {
+            if daemon.status != .requiresApproval { NSAlert(error: error).runModal() }
+        }
+        if daemon.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        refreshCleanup()
+    }
+
     private func refreshBlackoutRecovery() {
+        refreshCleanup()
         let selection = BlackoutRecoveryPreference.load(from: defaults)
         for (index, option) in BlackoutRecoveryPreference.allCases.enumerated() {
             blackoutRecoveryButton.item(at: index)?.title = option.title
@@ -483,6 +511,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        refreshCleanup()
         refreshLoginItem()
         refreshInputMonitoring()
         remoteSettings.setPollingActive(true)
