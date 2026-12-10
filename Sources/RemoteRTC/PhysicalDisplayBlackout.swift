@@ -46,8 +46,8 @@ public struct PhysicalDisplaySnapshot {
     public let privacyConfigurations: [UInt32: VirtualDisplayConfiguration]
     public let desktopBounds: [UInt32: CGRect]
 
-    public func restoredPhysicalTargets(for sources: Set<UInt32>) -> [UInt32: UInt32]? {
-        guard let online = BlackoutLayout.onlineDisplays() else { return nil }
+    public func restoredPhysicalTargets(for sources: Set<UInt32>, afterRetiring retired: Set<UInt32> = []) -> [UInt32: UInt32]? {
+        guard let online = BlackoutLayout.onlineDisplays(), retired.isDisjoint(with: online) else { return nil }
         var targets: [UInt32: UInt32] = [:]
         for display in displays where sources.contains(display.id) {
             guard let target = display.resolve(in: online), CGDisplayIsActive(target) != 0,
@@ -217,7 +217,8 @@ public struct BlackoutLayout: Codable, Sendable {
             .union(authenticationMirrors.values)
     }
 
-    static func onlineDisplays() -> [UInt32]? {
+    /// Destroyed IDs can return -1 from CGDisplayIsOnline. Use list membership for retirement checks.
+    public static func onlineDisplays() -> [UInt32]? {
         var ids = [UInt32](repeating: 0, count: 64); var count: UInt32 = 0
         guard CGGetOnlineDisplayList(64, &ids, &count) == .success, count < 64 else { return nil }
         return Array(ids.prefix(Int(count)))

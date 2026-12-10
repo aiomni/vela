@@ -21,14 +21,14 @@ public final class RemoteHostService {
     private let capture = DesktopCapture()
     private let blackout: PhysicalDisplayBlackout
     private var companionDisplays: [UInt32: VirtualDisplay] = [:]
-    private struct FullscreenRecovery {
+    private struct WindowLayoutRecovery {
         let snapshot: PhysicalDisplaySnapshot
         var layout: CompanionWindowLayout
         var retiredDisplays: Set<UInt32>
         var attempts = 0
     }
-    private var fullscreenRecovery: FullscreenRecovery?
-    private var fullscreenPlacement: Progress?
+    private var windowLayoutRecovery: WindowLayoutRecovery?
+    private var windowPlacement: Progress?
     private var companionAuthenticationDisplay: VirtualDisplay?
     private var companionDisplayAssertion: IOPMAssertionID?
     private var restoredLockScreenAssertion: IOPMAssertionID?
@@ -191,7 +191,7 @@ public final class RemoteHostService {
                companionDisplayRecovery == nil, !operationInFlight, !suspended {
                 onCompanionAuthenticationRequested?()
             }
-            restoreFullscreenWindowsIfReady()
+            restoreWindowsIfReady()
             let next = try loadConfigurationCached()
             if next.enabled && next.authenticationMode == .macOSAccount {
                 let authenticator = self.authenticator
@@ -319,7 +319,7 @@ public final class RemoteHostService {
         let oldServer = server; server = nil
         await disconnect()
         if restoreCompanion {
-            cancelFullscreenRecovery()
+            cancelWindowLayoutRecovery()
             await restoreCompanionBlackout()
             releaseRestoredLockScreenAssertion()
         }
@@ -397,7 +397,7 @@ public final class RemoteHostService {
     public func suspend(_ suspend: Bool) async {
         suspended = suspend
         if suspend {
-            fullscreenPlacement?.cancel()
+            windowPlacement?.cancel()
             releaseRestoredLockScreenAssertion()
             await restoreCompanionBlackout()
             await disconnect()
@@ -688,7 +688,7 @@ public final class RemoteHostService {
         guard !localAuthentication || onCompanionAuthenticationRequested != nil else {
             throw RemoteError.message("The physical display privacy screen could not be opened.")
         }
-        cancelFullscreenRecovery()
+        cancelWindowLayoutRecovery()
         operationInFlight = true
         companionBlackoutStarting = true
         defer {
@@ -748,9 +748,9 @@ public final class RemoteHostService {
             losslessSender.stop()
             capture.beginSessionTransition()
             try await coverDisplayTransition?(nil)
-            if let fullscreen = windowLayout?.fullscreenWindows(on: Set(replacements.keys)) {
+            if let layout = windowLayout?.recoverableWindows(on: Set(replacements.keys)) {
                 let retired = Set(replacements.values.map(\.id))
-                fullscreenRecovery = FullscreenRecovery(snapshot: snapshot, layout: fullscreen, retiredDisplays: retired)
+                windowLayoutRecovery = WindowLayoutRecovery(snapshot: snapshot, layout: layout, retiredDisplays: retired)
             }
             try await blackout.begin(snapshot: snapshot, replacements: replacements.mapValues(\.id),
                                      lockBeforeRestore: lockBeforeRestore, localAuthentication: localAuthentication,
@@ -957,9 +957,9 @@ public final class RemoteHostService {
             retargetCompanionCapture(to: target)
             await capture.stop()
         }
-        if fullscreenRecovery != nil {
-            fullscreenRecovery?.retiredDisplays.formUnion(companionDisplays.values.map(\.currentSystemID).filter { $0 != 0 })
-            if let privacy = companionAuthenticationDisplay { fullscreenRecovery?.retiredDisplays.insert(privacy.currentSystemID) }
+        if windowLayoutRecovery != nil {
+            windowLayoutRecovery?.retiredDisplays.formUnion(companionDisplays.values.map(\.currentSystemID).filter { $0 != 0 })
+            if let privacy = companionAuthenticationDisplay { windowLayoutRecovery?.retiredDisplays.insert(privacy.currentSystemID) }
         }
         for display in companionDisplays.values { display.close() }
         companionDisplays.removeAll()
@@ -970,23 +970,23 @@ public final class RemoteHostService {
         onCompanionBlackoutChange?(false)
     }
 
-    private func cancelFullscreenRecovery() {
-        fullscreenPlacement?.cancel()
-        fullscreenRecovery = nil
+    private func cancelWindowLayoutRecovery() {
+        windowPlacement?.cancel()
+        windowLayoutRecovery = nil
     }
 
-    private func restoreFullscreenWindowsIfReady() {
-        guard var recovery = fullscreenRecovery, fullscreenPlacement == nil, !suspended,
+    private func restoreWindowsIfReady() {
+        guard var recovery = windowLayoutRecovery, windowPlacement == nil, !suspended,
               !operationInFlight, !companionBlackoutActive, !companionBlackoutStarting,
-              companionDisplayRecovery == nil, !blackout.isActive,
-              recovery.retiredDisplays.allSatisfy({ CGDisplayIsOnline($0) == 0 }) else { return }
+              companionDisplayRecovery == nil, !blackout.isActive else { return }
         let session = DesktopSessionSnapshot.current()
         guard session.available, session.loginDone, session.onConsole, !session.locked,
-              let targets = recovery.snapshot.restoredPhysicalTargets(for: Set(recovery.layout.visibleWindows.map(\.displayID))) else { return }
+              let targets = recovery.snapshot.restoredPhysicalTargets(for: Set(recovery.layout.visibleWindows.map(\.displayID)),
+                                                                    afterRetiring: recovery.retiredDisplays) else { return }
         let cancellation = Progress(totalUnitCount: 1)
-        fullscreenPlacement = cancellation
+        windowPlacement = cancellation
         Task {
-            defer { fullscreenPlacement = nil }
+            defer { windowPlacement = nil }
             let result = await recovery.layout.placeWindows(on: targets, retiredDisplays: recovery.retiredDisplays,
                                                            physicalReturn: true, cancellation: cancellation)
             guard !cancellation.isCancelled else { return }
@@ -996,9 +996,9 @@ public final class RemoteHostService {
             if !result.interrupted { recovery.attempts += 1 }
             if recovery.attempts < 2, let remaining = recovery.layout.selecting(result.retryable) {
                 recovery.layout = remaining
-                fullscreenRecovery = recovery
+                windowLayoutRecovery = recovery
             } else {
-                fullscreenRecovery = nil
+                windowLayoutRecovery = nil
             }
         }
     }
@@ -1124,7 +1124,7 @@ public final class RemoteHostService {
         defer { operationInFlight = false }
         do {
             try holdPower()
-            cancelFullscreenRecovery()
+            cancelWindowLayoutRecovery()
             try await blackout.begin(virtualID: virtualDisplay.id, mayCommit: {
                 self.peer === peer && self.controller == token && self.sessions.validate(token, now: self.now, touch: false) &&
                     !self.suspended && !self.teardownInFlight
@@ -1578,7 +1578,7 @@ public final class RemoteHostService {
                     privateOwner = token; controller = token
                     privateReconnectDeadline = now + 30
                     status.state = "connecting"; status.message = "Preparing the private display…"; publish()
-                    cancelFullscreenRecovery()
+                    cancelWindowLayoutRecovery()
                     try await blackout.begin(virtualID: display.id, lockBeforeRestore: true, mayCommit: mayContinue)
                 }
                 guard mayContinue(), blackout.isIsolated else { throw RemoteError.message("The private display could not be isolated.") }

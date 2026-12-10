@@ -148,11 +148,13 @@ public struct CompanionWindowLayout: @unchecked Sendable {
             let membership = membershipForWindow(number)
             // Offscreen backing surfaces that belong to no desktop are not app windows.
             guard visible || membership?.hasSpace != false else { continue }
-            guard let geometric = screen(for: frame, in: screens) else { continue }
-            let display = membership?.display ?? geometric
-            guard let source = screens[display] else { continue }
+            let geometric = screen(for: frame, in: screens)
+            guard geometric != nil || presentations[number] == .fullscreen else { continue }
+            guard let display = membership?.display ?? geometric, let source = screens[display] else { continue }
             var original = frame
-            if !source.intersects(frame), let other = screens[geometric] {
+            if geometric == nil {
+                original = source
+            } else if !source.intersects(frame), let geometric, let other = screens[geometric] {
                 original = frame.offsetBy(dx: source.minX - other.minX, dy: source.minY - other.minY)
             }
             rows.append(.init(number: number, owner: owner, displayID: display, frame: original,
@@ -208,8 +210,8 @@ public struct CompanionWindowLayout: @unchecked Sendable {
                            cancellation: Progress(totalUnitCount: 1))
     }
 
-    func fullscreenWindows(on physical: Set<CGDirectDisplayID>) -> Self? {
-        let rows = visibleWindows.filter { physical.contains($0.displayID) && $0.presentation == .fullscreen }
+    func recoverableWindows(on physical: Set<CGDirectDisplayID>) -> Self? {
+        let rows = visibleWindows.filter { physical.contains($0.displayID) && $0.presentation != .tiled }
         return selecting(Set(rows.map(\.number)))
     }
 
@@ -235,14 +237,14 @@ public struct CompanionWindowLayout: @unchecked Sendable {
             Self.queue.async {
                 let ready = {
                     guard !cancellation.isCancelled, Self.desktopIsAvailable else { return false }
-                    let online = { (id: CGDirectDisplayID) in CGDisplayIsOnline(id) != 0 }
+                    guard let online = BlackoutLayout.onlineDisplays(), !online.isEmpty else { return false }
                     if physicalReturn {
-                        return physicalReturnReady(targets: targets, retired: retiredDisplays, isOnline: online) { id in
+                        return physicalReturnReady(targets: targets, retired: retiredDisplays, isOnline: online.contains) { id in
                             guard CGDisplayIsActive(id) != 0, CGDisplayMirrorsDisplay(id) == 0 else { return nil }
                             return CGDisplayBounds(id)
                         }
                     }
-                    return !retiredDisplays.contains(where: online)
+                    return retiredDisplays.isDisjoint(with: online)
                 }
                 continuation.resume(returning: placeWindows(targets, physicalReturn: physicalReturn, ready: ready))
             }
@@ -728,7 +730,7 @@ public struct CompanionWindowLayout: @unchecked Sendable {
             if desktopIsAvailable, attribute(element, "AXFullScreen") as? Bool == true { return }
             // The replacements remain online throughout Vela's authentication
             // screen, even though the local console can appear unlocked.
-            guard CGDisplayIsOnline(replacement) == 0, CGDisplayIsOnline(physical) != 0, desktopIsAvailable else {
+            guard let online = BlackoutLayout.onlineDisplays(), !online.contains(replacement), online.contains(physical), desktopIsAvailable else {
                 finishFullscreenAfterRecovery(element, number: number, physical: physical, replacement: replacement, attempts: attempts)
                 return
             }

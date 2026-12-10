@@ -353,7 +353,19 @@ final class BlackoutProperties: XCTestCase {
         }
     }
 
-    func testPhysicalReturnKeepsEveryStandaloneFullscreenWindowOnItsOriginalScreen() throws {
+    @MainActor
+    func testPhysicalReturnAcceptsRetiredDisplayIDsMissingFromWindowServer() throws {
+        let online = try XCTUnwrap(BlackoutLayout.onlineDisplays())
+        guard !online.isEmpty else { throw XCTSkip("Requires an attached display.") }
+        let snapshot = try PhysicalDisplaySnapshot()
+        let sources = Set(snapshot.desktopBounds.keys)
+        let retired = UInt32.max - 1
+        XCTAssertFalse(online.contains(retired))
+        XCTAssertNotNil(snapshot.restoredPhysicalTargets(for: sources, afterRetiring: [retired]))
+        XCTAssertNil(snapshot.restoredPhysicalTargets(for: sources, afterRetiring: Set(online)))
+    }
+
+    func testPhysicalReturnKeepsWindowedAndStandaloneFullscreenWindowsOnTheirOriginalScreens() throws {
         for count in 2...4 {
             let sources = (1...count).map(UInt32.init)
             let screens = Dictionary(uniqueKeysWithValues: sources.map { id in
@@ -362,7 +374,7 @@ final class BlackoutProperties: XCTestCase {
             let targets = Dictionary(uniqueKeysWithValues: sources.map { ($0, $0 + 30) })
             let retired = Set(sources.map { $0 + 100 })
             let byUUID = Dictionary(uniqueKeysWithValues: sources.map { ("display-\($0)", $0) })
-            // Four inactive fullscreen Spaces per display; geometry alone points at the primary.
+            // Inactive fullscreen bounds can point at the primary or fall outside all displays.
             let entries: [[String: Any]] = sources.map { id in
                 let spaces: [[String: Any]] = (0..<4).map { index in
                     let number = id * 10 + UInt32(index)
@@ -375,18 +387,23 @@ final class BlackoutProperties: XCTestCase {
                 let spaces = CompanionWindowSpaces(entries: order, byUUID: byUUID)
                 let ids = spaces.presentations.keys.sorted()
                 let rows: [[String: Any]] = ids.map { number in
-                    [kCGWindowNumber as String: number, kCGWindowOwnerPID as String: owner, kCGWindowLayer as String: 0,
-                     kCGWindowBounds as String: screens[1]!.dictionaryRepresentation, kCGWindowIsOnscreen as String: false]
+                    let frame = number.isMultiple(of: 2) ? screens[1]! : screens[1]!.offsetBy(dx: 10000, dy: 0)
+                    return [kCGWindowNumber as String: number, kCGWindowOwnerPID as String: owner, kCGWindowLayer as String: 0,
+                     kCGWindowBounds as String: frame.dictionaryRepresentation, kCGWindowIsOnscreen as String: false]
                 }
                 let (saved, visible) = CompanionWindowLayout.inventory(rows, screens: screens, regular: [owner],
                     presentations: spaces.presentations, membershipForWindow: spaces.membership)
                 let extra = CompanionWindowLayout.VisibleWindow(number: 1000, owner: owner, displayID: 1,
                                                                 frame: screens[1]!, presentation: .tiled)
-                let capture = CompanionWindowLayout(screens: screens, windows: [], visibleWindows: saved + [extra],
-                    visibleCount: visible, captureTimedOut: true, initialWindowCount: saved.count + 1)
-                let plan = try XCTUnwrap(capture.fullscreenWindows(on: Set(sources)))
-                XCTAssertEqual(plan.visibleWindows.count, count * 4)
-                for window in plan.visibleWindows {
+                let windowed = CompanionWindowLayout.VisibleWindow(number: 1001, owner: owner, displayID: 2,
+                                                                   frame: screens[2]!)
+                let capture = CompanionWindowLayout(screens: screens, windows: [], visibleWindows: saved + [extra, windowed],
+                    visibleCount: visible, captureTimedOut: true, initialWindowCount: saved.count + 2)
+                let plan = try XCTUnwrap(capture.recoverableWindows(on: Set(sources)))
+                XCTAssertEqual(plan.visibleWindows.count, count * 4 + 1)
+                XCTAssertEqual(plan.visibleWindows.first { $0.number == 1001 }?.displayID, 2)
+                XCTAssertFalse(plan.visibleWindows.contains { $0.number == 1000 })
+                for window in plan.visibleWindows where window.presentation == .fullscreen {
                     XCTAssertEqual(targets[window.displayID], window.number / 10 + 30)
                     XCTAssertEqual(window.frame, screens[window.number / 10])
                 }
