@@ -927,5 +927,9 @@
   "Scroll · Tap to right-click": "滚动 · 轻点右击",
   "Slide to drag · Lift to release": "滑动拖拽 · 抬起松开",
   "Left or right for desktops · Up for Mission Control · Down for app windows": "左右切换桌面 · 上滑调度中心 · 下滑应用窗口",
-  "Left click, Right click, and Drag buttons are also available.": "也可使用左键、右键和拖拽按钮。"
+  "Left click, Right click, and Drag buttons are also available.": "也可使用左键、右键和拖拽按钮。",
+  "Snap to screen edges": "边缘自动吸附",
+  "Dock to screen edge": "吸附到屏幕边缘",
+  "Undock from screen edge": "取消边缘吸附",
+  "Drag the companion to move it, or drop it at the left or right screen edge to tuck it away. Hover to expand and reveal controls. Settings save automatically.": "拖动桌宠可调整位置，拖到屏幕左右边缘可自动吸附收起；移入鼠标即可弹出并显示操作按钮。设置自动保存。"
 }

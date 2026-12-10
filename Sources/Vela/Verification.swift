@@ -131,15 +131,16 @@ private func verifyClosedLidShortcut() async throws {
     try delegate.hotKey.setShortcut(Shortcut(keyCode: UInt32(kVK_F17),
         modifiers: UInt32(cmdKey | controlKey | optionKey), keyLabel: "F17"), for: .keepLidAwake)
 
-    var event: EventRef?
-    precondition(CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed),
-                             GetCurrentEventTime(), 0, &event) == noErr)
-    defer { ReleaseEvent(event!) }
-    var key = EventHotKeyID(signature: 0x41575054, id: ShortcutAction.keepLidAwake.eventID)
-    precondition(SetEventParameter(event!, EventParamName(kEventParamDirectObject),
-        EventParamType(typeEventHotKeyID), MemoryLayout<EventHotKeyID>.size, &key) == noErr)
-
-    func send() { precondition(SendEventToEventTarget(event!, GetApplicationEventTarget()) == noErr) }
+    func send() {
+        var event: EventRef?
+        precondition(CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed),
+                                 GetCurrentEventTime(), 0, &event) == noErr)
+        defer { ReleaseEvent(event!) }
+        var key = EventHotKeyID(signature: 0x41575054, id: ShortcutAction.keepLidAwake.eventID)
+        precondition(SetEventParameter(event!, EventParamName(kEventParamDirectObject),
+            EventParamType(typeEventHotKeyID), MemoryLayout<EventHotKeyID>.size, &key) == noErr)
+        precondition(SendEventToEventTarget(event!, GetApplicationEventTarget()) == noErr)
+    }
     func waitFor(_ complete: () -> Bool) async throws {
         for _ in 0..<40 {
             if complete() { return }
@@ -1004,7 +1005,7 @@ func verifyVela() throws {
         print("PASS: bounded HDR geometry (\(ShaderMaterials.shared.starRenderer!.geometryVertexCount) vertices)")
     }
     precondition(delegate.toggleItem.title == L("Turn on keep-awake") && delegate.toggleItem.state == .off)
-    precondition(delegate.pet.view.menu?.items.count == 4)
+    precondition(delegate.pet.view.menu?.items.count == 5)
     precondition(!delegate.status.menu!.items.contains { $0.title.contains(L("Move to bottom right")) || $0.title.contains("Reset") })
     precondition(!delegate.pet.view.menu!.items.contains { $0.title.contains(L("Move to bottom right")) || $0.title.contains("Reset") })
     let expressionMenu = delegate.pet.view.menu!.items[2].submenu!
@@ -1012,6 +1013,15 @@ func verifyVela() throws {
     precondition(delegate.pet.view.moodOverride == "curious")
     expressionMenu.performActionForItem(at: 0)
     precondition(delegate.pet.view.moodOverride == nil)
+    precondition(delegate.petDockItem.title == L("Dock to screen edge"))
+    delegate.pet.view.menu!.performActionForItem(at: 3)
+    delegate.pet.completeDockTransition()
+    precondition(delegate.pet.isDocked && delegate.pet.dockCollapseProgress == 1 &&
+                 delegate.petDockItem.title == L("Undock from screen edge"))
+    delegate.pet.view.menu!.performActionForItem(at: 3)
+    delegate.pet.completeDockTransition()
+    precondition(!delegate.pet.isDocked && delegate.pet.dockCollapseProgress == 0 &&
+                 delegate.petDockItem.title == L("Dock to screen edge"))
     print("PASS: native menu toggle/pet visibility/menu state/lifecycle cleanup")
     precondition(delegate.pet.controls.isHidden)
     delegate.pet.container.stopMonitoring()
@@ -1104,11 +1114,11 @@ func verifyVela() throws {
     precondition(!region.controlsVisible, "Space changes must wait for pointer movement before reopening")
     print("PASS: pet power button/assertion release/menu synchronization/off-state visibility")
 
-    var event: EventRef?
-    precondition(CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed),
-                             GetCurrentEventTime(), 0, &event) == noErr)
-    defer { ReleaseEvent(event!) }
     func sendShortcut(_ action: ShortcutAction) {
+        var event: EventRef?
+        precondition(CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed),
+                                 GetCurrentEventTime(), 0, &event) == noErr)
+        defer { ReleaseEvent(event!) }
         var key = EventHotKeyID(signature: 0x41575054, id: action.eventID)
         precondition(SetEventParameter(event!, EventParamName(kEventParamDirectObject),
                                       EventParamType(typeEventHotKeyID), MemoryLayout<EventHotKeyID>.size, &key) == noErr)
@@ -1184,7 +1194,7 @@ func verifyVela() throws {
     print("PASS: pet Agent button toggles automatic watch and reflects its state")
     delegate.toggle()
     let beforeClose = delegate.power.assertion!
-    delegate.pet.view.menu!.performActionForItem(at: 3)
+    delegate.pet.view.menu!.performActionForItem(at: 4)
     precondition(!delegate.pet.panel.isVisible && delegate.power.assertion == beforeClose)
     precondition(delegate.petDisplayItem.title == L("Show companion"))
     sendShortcut(.toggleKeepAwake)
@@ -1265,7 +1275,7 @@ func verifyVela() throws {
                      settings.blackoutRecoveryButton],
         .agent: [visualWatchSettings.grace, visualWatchSettings.activity, visualWatchSettings.battery, visualWatchSettings.agents],
         .shortcuts: ShortcutAction.allCases.compactMap { settings.shortcuts.recordButtons[$0] },
-        .appearance: [settings.appearancePicker.view, settings.sizeBar, settings.shapeButton, settings.moodButton, settings.paletteButton, settings.restPaletteButton]
+        .appearance: [settings.appearancePicker.view, settings.sizeBar, settings.edgeSnapSwitch, settings.shapeButton, settings.moodButton, settings.paletteButton, settings.restPaletteButton]
     ]
     let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
     let windowSizes = [NSSize(width: 740, height: 540), NSSize(width: 800, height: 620), NSSize(width: 1180, height: 720)]
@@ -1406,6 +1416,9 @@ func verifyVela() throws {
     delegate.pet.setRestPalette(.whales)
     delegate.pet.setRestColorMode(.linear)
     delegate.pet.setAutomaticShape(true)
+    delegate.pet.dock(to: .left, suppressHoverAt: nil)
+    settings.edgeSnapSwitch.performClick(nil)
+    precondition(!delegate.pet.edgeSnapEnabled && !delegate.pet.isDocked)
     let sadItem = NSMenuItem(title: L("Sad"), action: nil, keyEquivalent: "")
     sadItem.representedObject = "sad"
     delegate.pet.view.selectMood(sadItem)
@@ -1425,8 +1438,9 @@ func verifyVela() throws {
     precondition(delegate.pet.view.restColor == nil && delegate.pet.view.restPalette == nil &&
         delegate.pet.view.restColorMode == .solid && !delegate.pet.automaticShape)
     precondition(delegate.pet.view.moodOverride == nil && delegate.pet.panel.isVisible)
+    precondition(delegate.pet.edgeSnapEnabled && !delegate.pet.isDocked && settings.edgeSnapSwitch.state == .on)
     precondition(settings.sizeBar.size == 48 && settings.colorStyleButton.indexOfSelectedItem == 0)
-    for key in ["shortcut", HotKey.preferenceKey, "wakeDurationMinutes", "idleThresholdMinutes", AppDelegate.keepAwakeModeKey, "petSize", "petX", "petY", "colorStyle", "petPalette", "petCustomColor", "petRestColor", "petRestPalette", "petRestColorMode", "petShapeAuto"] {
+    for key in ["shortcut", HotKey.preferenceKey, "wakeDurationMinutes", "idleThresholdMinutes", AppDelegate.keepAwakeModeKey, "petSize", "petX", "petY", "colorStyle", "petPalette", "petCustomColor", "petRestColor", "petRestPalette", "petRestColorMode", "petShapeAuto", PetController.edgeSnapPreferenceKey, PetController.dockedEdgePreferenceKey] {
         precondition(defaults.object(forKey: key) == nil, "Reset retained \(key)")
     }
     print("PASS: settings-only Reset restores defaults and stops active keep-awake")

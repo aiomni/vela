@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var status: NSStatusItem!
     let toggleItem = NSMenuItem()
     let petDisplayItem = NSMenuItem()
+    let petDockItem = NSMenuItem()
     let agentWatchItem = NSMenuItem()
     let activityModeItem = NSMenuItem()
     let watchDetailItem = NSMenuItem()
@@ -81,6 +82,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         pet.onAgentToggle = { [weak self] in self?.toggleAgentWatch() }
         pet.onSettings = { [weak self] in self?.showSettings() }
         pet.onPaletteChange = { [weak self] in
+            self?.updateMenu()
+        }
+        pet.onDockChange = { [weak self] in
+            self?.settings?.refreshEdgeSnap()
             self?.updateMenu()
         }
         watchSettings = WatchSettingsController(defaults: defaults)
@@ -214,6 +219,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let expressionItem = NSMenuItem(title: L("Expression"), action: nil, keyEquivalent: "")
         expressionItem.submenu = expressions
         petMenu.addItem(expressionItem)
+        petDockItem.title = pet.isDocked ? L("Undock from screen edge") : L("Dock to screen edge")
+        petDockItem.target = self
+        petDockItem.action = #selector(togglePetDock)
+        petMenu.addItem(petDockItem)
         let closePetItem = NSMenuItem(title: L("Hide companion"), action: #selector(closePet), keyEquivalent: "")
         closePetItem.target = self
         petMenu.addItem(closePetItem)
@@ -640,6 +649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             watchDetailItem.title += L(" · Device temperature is high")
         }
         pet?.view.menu?.items.first?.title = toggleItem.title
+        petDockItem.title = pet?.isDocked == true ? L("Undock from screen edge") : L("Dock to screen edge")
         petDisplayItem.title = pet?.panel.isVisible == true ? L("Hide companion") : L("Show companion")
         petDisplayItem.state = pet?.panel.isVisible == true ? .on : .off
         if let pet, applicationIcon == nil {
@@ -691,6 +701,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             pet.setVisibilityPreference(true)
             updateMenu()
         }
+    }
+
+    @objc func togglePetDock() {
+        pet.toggleDockedEdge()
+        settings?.refreshEdgeSnap()
+        updateMenu()
     }
 
     @objc func closePet() {

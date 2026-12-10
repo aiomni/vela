@@ -122,6 +122,7 @@ func verifySettingsControls() {
     precondition(reopened.panel.isVisible)
     reopened.hide()
     print("PASS: companion visibility is restored from preferences and reset to visible")
+    verifyEdgeDocking()
 
     var previousOpacity: CGFloat = 0
     for tick in -100...600 {
@@ -303,5 +304,107 @@ private func verifyShortcutRows(defaults: UserDefaults) {
                          "clear action \(action), mask \(mask)")
         }
     }
-    print("PASS: shortcut rows keep text and clear glyph separate for every binding combination")
+        print("PASS: shortcut rows keep text and clear glyph separate for every binding combination")
+}
+
+@MainActor
+private func verifyEdgeDocking() {
+    let suite = "Vela.edgeDock.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let pet = try! PetController(defaults: defaults)
+    defer { pet.hide(); defaults.removePersistentDomain(forName: suite) }
+
+    precondition(pet.edgeSnapEnabled && !pet.isDocked && pet.dockCollapseProgress == 0)
+    let area = NSRect(x: 0, y: 100, width: 1512, height: 846)
+    precondition(PetController.detectedSnapEdge(bodyMinX: 20, bodyMaxX: 62, in: area) == .left)
+    precondition(PetController.detectedSnapEdge(bodyMinX: 1440, bodyMaxX: 1482, in: area) == .right)
+    precondition(PetController.detectedSnapEdge(bodyMinX: 400, bodyMaxX: 442, in: area) == nil)
+
+    for size in [24.0, 48.0, 96.0, 256.0, 512.0] {
+        pet.resize(to: size)
+        for edge in PetDockEdge.allCases {
+            pet.dock(to: edge, collapse: true, suppressHoverAt: nil)
+            pet.completeDockTransition()
+            precondition(pet.dockedEdge == edge && pet.dockCollapseProgress == 1 && pet.controls.isHidden)
+            let span = PetController.bodyHorizontalSpan(size: pet.petSize, bodyBounds: pet.view.body.bounds,
+                                                        drawingPadding: pet.view.drawingPadding)
+            let bodyInContainer = NSRect(x: pet.view.frame.minX + span.minOffset, y: pet.view.frame.minY,
+                                         width: span.width, height: pet.view.frame.height)
+            let visibleBody = bodyInContainer.intersection(pet.container.bounds)
+            let expectedPeek = PetController.peekWidth(forBodyWidth: span.width)
+            precondition(abs(visibleBody.width - expectedPeek) < 0.5,
+                         "Unexpected peek width \(visibleBody.width) vs \(expectedPeek) at size \(size)")
+            let peekPoint = NSPoint(x: visibleBody.midX, y: pet.view.frame.midY)
+            precondition(pet.container.hitTest(peekPoint) === pet.view)
+            if size <= 96 {
+                let desktopPoint = NSPoint(x: edge == .right ? 6 : pet.container.bounds.maxX - 6, y: pet.view.frame.midY)
+                precondition(pet.container.hitTest(desktopPoint) == nil)
+            }
+            let clippedPoint = NSPoint(x: edge == .right ? pet.container.bounds.maxX + 4 : -4, y: pet.view.frame.midY)
+            precondition(pet.container.hitTest(clippedPoint) == nil)
+        }
+    }
+
+    pet.resize(to: 48)
+    pet.show()
+    pet.container.stopMonitoring()
+    pet.dock(to: .right, collapse: true, suppressHoverAt: nil)
+    pet.completeDockTransition()
+    let edgePoint = NSPoint(x: pet.container.bounds.maxX - 1, y: pet.view.frame.midY)
+    pet.container.refreshHover(point: edgePoint, now: 1.0, visible: true)
+    precondition(pet.container.controlsVisible)
+    pet.completeDockTransition()
+    precondition(pet.dockCollapseProgress == 0 && !pet.controls.isHidden)
+    pet.container.refreshHover(point: edgePoint, now: 2.0, visible: true)
+    precondition(pet.container.controlsVisible && pet.dockCollapseProgress == 0)
+    let outside = NSPoint(x: -80, y: -80)
+    pet.container.refreshHover(point: outside, now: 3.0, visible: true)
+    pet.container.refreshHover(point: outside, now: 3.3, visible: true)
+    pet.completeDockTransition()
+    precondition(!pet.container.controlsVisible && pet.dockCollapseProgress == 1)
+
+    let reopened = try! PetController(defaults: UserDefaults(suiteName: suite)!)
+    defer { reopened.hide() }
+    precondition(reopened.dockedEdge == .right && reopened.dockCollapseProgress == 1)
+
+    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        pet.dock(to: .left, collapse: true, suppressHoverAt: nil)
+        pet.completeDockTransition()
+        pet.container.setControlsVisible(true)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        precondition(pet.dockCollapseProgress < 1 && pet.view.dockHop > 0,
+                     "Pop-out animation should lift and advance the companion")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.28))
+        precondition(pet.dockCollapseProgress == 0 && pet.view.dockHop == 0)
+    }
+
+    let remoteDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("vela-edge-settings-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: remoteDirectory) }
+    let settings = SettingsController(hotKey: HotKey(defaults: defaults), pet: pet,
+                                      watchSettings: WatchSettingsController(defaults: defaults),
+                                      remoteSettings: RemoteSettingsController(files: .init(directory: remoteDirectory)),
+                                      appearanceDefaults: defaults)
+    defer { settings.window.close() }
+    let savedLanguage = Localization.language
+    defer { Localization.setLanguage(savedLanguage) }
+    for language in VelaLanguage.allCases {
+        Localization.setLanguage(language)
+        settings.refreshLocalizedState()
+        settings.window.setContentSize(NSSize(width: 740, height: 540))
+        settings.navigationController.select(.appearance)
+        settings.window.contentView!.layoutSubtreeIfNeeded()
+        let content = settings.navigationController.pages[.appearance]!
+        let document = content.scroll.documentView!
+        let groups = content.stack.frame
+        let frame = settings.edgeSnapSwitch.convert(settings.edgeSnapSwitch.bounds, to: document)
+        precondition(frame.width > 0 && frame.minX >= groups.minX && frame.maxX <= groups.maxX + 1)
+    }
+    precondition(settings.edgeSnapSwitch.state == .on)
+    settings.edgeSnapSwitch.performClick(nil)
+    precondition(!pet.edgeSnapEnabled && !pet.isDocked && settings.edgeSnapSwitch.state == .off)
+    pet.resetPreferences()
+    settings.refresh()
+    precondition(pet.edgeSnapEnabled && !pet.isDocked && pet.dockCollapseProgress == 0 &&
+                 settings.edgeSnapSwitch.state == .on)
+    print("PASS: screen-edge companion docking, clipped peek hit-testing, hover pop-out, persistence, and reset")
 }

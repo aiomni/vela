@@ -108,6 +108,13 @@ private final class SettingsSidebar: NSViewController, NSTableViewDataSource, NS
     }
 }
 
+extension NSGlassEffectView {
+    func enableInteractiveEffectIfAvailable() {
+        guard #available(macOS 27.0, *), responds(to: NSSelectorFromString("setEffectIsInteractive:")) else { return }
+        setValue(true, forKey: "effectIsInteractive")
+    }
+}
+
 /// Real glass for the navigation cluster, with a semantic opaque fallback.
 @MainActor
 final class SettingsGlassNavigation: NSView {
@@ -120,7 +127,7 @@ final class SettingsGlassNavigation: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         glass.style = .regular; glass.cornerRadius = 18
-        if #available(macOS 27.0, *) { glass.effectIsInteractive = true }
+        glass.enableInteractiveEffectIfAvailable()
         back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
         forward.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
         for button in [back, forward] {

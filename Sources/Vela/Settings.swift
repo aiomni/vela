@@ -22,6 +22,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     let watchModeButton = NSPopUpButton()
     let blackoutRecoveryButton = NSPopUpButton()
     let sizeBar = PetSizeProgressBar()
+    let edgeSnapSwitch = SettingsStyle.compactSwitch()
     let loginButton = SettingsStyle.compactSwitch()
     let loginHint = NSTextField(wrappingLabelWithString: "")
     let loginSettingsButton = NSButton(title: L("Open Login Items settings…"), target: nil, action: nil)
@@ -122,6 +123,9 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         sizeBar.size = pet.petSize
         sizeBar.onChange = { [weak self] in self?.sizeChanged($0) }
         sizeBar.heightAnchor.constraint(equalToConstant: 58).isActive = true
+        edgeSnapSwitch.setAccessibilityLabel(L("Snap to screen edges"))
+        edgeSnapSwitch.target = self
+        edgeSnapSwitch.action = #selector(toggleEdgeSnap)
         shapeButton.target = self; shapeButton.action = #selector(showShapePicker)
         moodButton.target = self; moodButton.action = #selector(showMoodPicker)
         shapePopover.behavior = .transient; moodPopover.behavior = .transient
@@ -210,12 +214,13 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
             SettingsStyle.group([SettingsStyle.row(L("Appearance"), appearancePicker.view)]),
             SettingsStyle.heading(L("Companion")),
             SettingsStyle.group([SettingsStyle.row(L("Shape"), shapeButton), SettingsStyle.row(L("Expression"), moodButton),
+                                 SettingsStyle.row(L("Snap to screen edges"), edgeSnapSwitch),
                                  SettingsStyle.block([sizeBar])]),
             SettingsStyle.heading(L("Colors")),
             SettingsStyle.group([SettingsStyle.row(L("Awake colors"), paletteButton),
                                  SettingsStyle.row(L("Resting colors"), restPaletteButton),
                                  SettingsStyle.row(L("Color transition"), colorStyleButton)]),
-            SettingsStyle.note(L("Drag the companion to move it. Hover to reveal controls. Settings save automatically."))
+            SettingsStyle.note(L("Drag the companion to move it, or drop it at the left or right screen edge to tuck it away. Hover to expand and reveal controls. Settings save automatically."))
         ])
         let remote = SettingsPageView(.remote, sections: [remoteSettings.view])
         navigationController = SettingsNavigationController(pages: [
@@ -261,6 +266,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         idleField.stringValue = String(idleThreshold.minutes)
         sizeBar.size = pet.petSize
         sizeBar.setAccessibilityLabel(L("Companion size {0} pt. Drag or use arrow keys to adjust", "\(Int(pet.petSize))"))
+        refreshEdgeSnap()
         refreshShape()
         moodButton.title = pet.view.moodOverride.flatMap { id in PetAnimation.catalog.first { $0.id == id }?.title } ?? L("Automatic")
         colorStyleButton.selectItem(at: ColorTransitionStyle.allCases.firstIndex(of: pet.view.colorStyle)!)
@@ -279,6 +285,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         shortcuts.refresh()
         if case .minutes(let minutes) = wakeDuration { durationValueLabel.stringValue = Self.durationLabel(minutes) }
         else { durationValueLabel.stringValue = L("Unlimited") }
+        refreshEdgeSnap()
         refreshShape()
         moodButton.title = pet.view.moodOverride.flatMap { id in PetAnimation.catalog.first { $0.id == id }?.title } ?? L("Automatic")
         refreshPalette(); refreshRestPalette(); refreshLoginItem()
@@ -588,6 +595,14 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     private func refreshPalette() {
         paletteButton.title = pet.view.palette.title
         paletteButton.setAccessibilityLabel(L("Awake colors: {0}", "\(pet.view.palette.title)"))
+    }
+    func refreshEdgeSnap() {
+        edgeSnapSwitch.state = pet.edgeSnapEnabled ? .on : .off
+        edgeSnapSwitch.setAccessibilityLabel(L("Snap to screen edges"))
+    }
+    @objc private func toggleEdgeSnap() {
+        pet.setEdgeSnapEnabled(edgeSnapSwitch.state == .on)
+        refreshEdgeSnap()
     }
     private func refreshShape() {
         shapeButton.title = pet.automaticShape ? L("Automatic") : pet.view.shape.title
