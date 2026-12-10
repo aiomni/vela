@@ -1,4 +1,8 @@
 {
+  "Never": "永不",
+  "1 minute": "1 分钟",
+  "Privacy screen idle timeout on battery": "电池供电时，隐私屏闲置后断开",
+  "Privacy screen idle timeout on power adapter": "接入电源时，隐私屏闲置后断开",
   "Test TURN": "测试 TURN",
   "Relay": "中继",
   "TURN relay allocation verified.": "已验证 TURN 中继地址分配。",

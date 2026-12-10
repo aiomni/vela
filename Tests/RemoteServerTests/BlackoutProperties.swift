@@ -6,6 +6,34 @@ import XCTest
 @testable import RemoteServer
 
 final class BlackoutProperties: XCTestCase {
+    @MainActor
+    func testIdlePrivacyScreenRearmsAcrossWakeCyclesAndKeepsProtectionOnFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let markers = ["authentication-requested", "authentication-presented", "authentication-ready", "authentication-idle"]
+        let session = ["layout.json", "lease", "active", "committed"]
+        for name in session { try Data().write(to: directory.appendingPathComponent(name)) }
+        for delay in [0, 1, 29, 30] {
+            for canListen in [false, true] {
+                for accepted in [false, true] {
+                    for name in markers { try Data().write(to: directory.appendingPathComponent(name)) }
+                    var polls = 0, commits = 0
+                    let success = canListen && accepted && delay < 30
+                    do {
+                        try await PhysicalDisplayWatchdog.rearmAfterIdle(in: directory, observeInput: { canListen },
+                            disconnect: { commits += 1; return accepted }, isolated: { polls >= delay },
+                            pause: { polls += 1 })
+                        XCTAssertTrue(success)
+                    } catch { XCTAssertFalse(success) }
+                    XCTAssertEqual(commits, canListen ? 1 : 0)
+                    let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
+                    XCTAssertEqual(remaining, Set(success ? session : session + markers))
+                }
+            }
+        }
+    }
+
     func testProtectedRecoveryForEverySessionAndOutputState() {
         let flags = [false, true]
         for (available, console, loggedIn, locked) in flags.flatMap({ a in

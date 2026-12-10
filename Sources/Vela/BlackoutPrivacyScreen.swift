@@ -1,5 +1,6 @@
 import AppKit
 import LocalAuthentication
+import IOKit
 import LocalAuthenticationEmbeddedUI
 import QuartzCore
 import RemoteCore
@@ -28,9 +29,15 @@ final class BlackoutPrivacyScreen: NSObject {
     private var right: LARight?
     private var closed = false
     private let originalScreenFrame = BlackoutCountdown.transitionCoverFrame(NSScreen.screens.map(\.frame))
+    private let defaults: UserDefaults
+    private let idleDisconnect: () throws -> Void
+    private var idleTimer: Task<Void, Never>?
+    private var showing = false
     private let restore: (Bool, String?) async -> Bool
 
-    init(restore: @escaping (Bool, String?) async -> Bool) {
+    init(defaults: UserDefaults, idleDisconnect: @escaping () throws -> Void, restore: @escaping (Bool, String?) async -> Bool) {
+        self.defaults = defaults
+        self.idleDisconnect = idleDisconnect
         self.restore = restore
     }
 
@@ -63,6 +70,9 @@ final class BlackoutPrivacyScreen: NSObject {
     }
 
     func show(reconnect: () async throws -> Void, didPresent: () throws -> Void) async {
+        guard !showing else { return }
+        showing = true
+        defer { showing = false }
         guard !closed, let (id, panel) = presentation, panel.controls?.isHidden == true,
               panel.isVisible, Self.currentScreens()[id]?.frame == panel.frame else {
             if !closed { _ = await restore(false, "privacy-window-unavailable") }
@@ -91,9 +101,48 @@ final class BlackoutPrivacyScreen: NSObject {
             guard !closed else { return }
             try didPresent()
             panel.setUnlockReady(true)
+            startIdleTimer()
         } catch {
             guard !closed else { return }
             _ = await restore(false, failure)
+        }
+    }
+
+    private static func localIdleSeconds() -> TimeInterval {
+        // IOHIDSystem also observes physical input while the system password field has secure keyboard focus.
+        let hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        if hid != 0 {
+            defer { IOObjectRelease(hid) }
+            if let ns = IORegistryEntryCreateCFProperty(hid, "HIDIdleTime" as CFString,
+                                                        kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber {
+                return ns.doubleValue / 1_000_000_000
+            }
+        }
+        return CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
+    }
+
+    private func startIdleTimer() {
+        idleTimer?.cancel()
+        let presentedAt = ProcessInfo.processInfo.systemUptime
+        idleTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, !closed, let panel = presentation?.panel else { return }
+                let source: PrivacyScreenPowerSource = PowerSafetyMonitor.battery()?.onBattery == true ? .battery : .adapter
+                guard PrivacyScreenPowerSource.expired(minutes: source.minutes(in: defaults),
+                    sincePresentation: ProcessInfo.processInfo.systemUptime - presentedAt, sinceInput: Self.localIdleSeconds()) else { continue }
+                let pending = right
+                right = nil
+                if let pending { Task { await pending.deauthorize() } }
+                panel.setUnlockReady(false)
+                panel.controls?.isHidden = true
+                messages.forEach { $0.stringValue = "" }
+                panel.displayIfNeeded()
+                CATransaction.flush()
+                do { try idleDisconnect() }
+                catch { _ = await restore(false, "privacy-idle-disconnect-unavailable") }
+                return
+            }
         }
     }
 
@@ -162,15 +211,19 @@ final class BlackoutPrivacyScreen: NSObject {
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
         Task { [weak self, weak panel] in
-            guard let self, let panel, !closed else { return }
+            guard let self, let panel, !closed, right === authorization else { return }
             do {
                 try await authorization.authorize(localizedReason: L("Unlock this Mac’s physical displays."), in: panel)
                 guard !closed, right === authorization else { return }
-                if authorization.state == .authorized, await restore(true, nil) { return }
+                if authorization.state == .authorized {
+                    idleTimer?.cancel()
+                    if await restore(true, nil) { return }
+                }
             } catch {
                 // Cancellation and authentication failures leave the privacy screen up.
             }
             guard !closed, right === authorization else { return }
+            startIdleTimer()
             right = nil
             messages.forEach { $0.stringValue = L("Displays are still protected. Try again.") }
             panel.setUnlockReady(true)
@@ -185,6 +238,8 @@ final class BlackoutPrivacyScreen: NSObject {
 
     func close() {
         closed = true
+        idleTimer?.cancel()
+        idleTimer = nil
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
         presentation?.panel.close()

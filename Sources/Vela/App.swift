@@ -741,7 +741,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         pet.setBlackout(active: false, starting: true)
         let privacyScreen = if recovery == .privacyScreen {
-            BlackoutPrivacyScreen(restore: { [weak service] verified, failure in
+            BlackoutPrivacyScreen(defaults: defaults, idleDisconnect: { [weak service] in
+                guard let service else { throw CancellationError() }
+                try service.disconnectIdleCompanionAuthenticationDisplays()
+            }, restore: { [weak service] verified, failure in
                 await service?.finishCompanionAuthentication(verified: verified, failure: failure) ?? false
             })
         } else {
@@ -824,6 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         keepAwakeMode = .display
         defaults.removeObject(forKey: Self.keepAwakeModeKey)
         defaults.removeObject(forKey: BlackoutRecoveryPreference.key)
+        for source in PrivacyScreenPowerSource.allCases { defaults.removeObject(forKey: source.key) }
         Task { await agentMonitor.setCustomNames([]) }
         watchSettings?.refresh()
         defaults.removeObject(forKey: AppAppearance.preferenceKey)

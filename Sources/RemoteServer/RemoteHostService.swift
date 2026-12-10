@@ -901,6 +901,12 @@ public final class RemoteHostService {
         blackout.isPresentingAuthentication && blackout.isIsolated
     }
 
+    public func disconnectIdleCompanionAuthenticationDisplays() throws {
+        guard companionDisplayRecovery == nil, !suspended else { throw CancellationError() }
+        try blackout.requestIdleDisconnect()
+        record("companion-privacy-idle-disconnect-requested")
+    }
+
     public func confirmCompanionAuthenticationPresentation() throws {
         try blackout.confirmAuthenticationPresentation()
         record("companion-privacy-screen-presented")

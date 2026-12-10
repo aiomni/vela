@@ -21,6 +21,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     private let inputMonitoringStatus = SettingsStyle.note("")
     let watchModeButton = NSPopUpButton()
     let blackoutRecoveryButton = NSPopUpButton()
+    private let privacyIdleButtons = Dictionary(uniqueKeysWithValues: PrivacyScreenPowerSource.allCases.map { ($0, NSPopUpButton()) })
     let sizeBar = PetSizeProgressBar()
     let edgeSnapSwitch = SettingsStyle.compactSwitch()
     let loginButton = SettingsStyle.compactSwitch()
@@ -119,6 +120,14 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
             blackoutRecoveryButton.addItem(withTitle: option.title)
             blackoutRecoveryButton.lastItem?.representedObject = option.rawValue
         }
+        for button in privacyIdleButtons.values {
+            button.target = self
+            button.action = #selector(privacyIdleChanged(_:))
+            for minutes in PrivacyScreenPowerSource.minuteOptions {
+                button.addItem(withTitle: String(minutes))
+                button.lastItem?.representedObject = minutes
+            }
+        }
         refreshBlackoutRecovery()
         sizeBar.size = pet.petSize
         sizeBar.onChange = { [weak self] in self?.sizeChanged($0) }
@@ -203,7 +212,8 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
                                  SettingsStyle.row(L("Count down after idle"), idleControls)]),
             durationHint, idleHint,
             SettingsStyle.heading(L("Display blackout")),
-            SettingsStyle.group([SettingsStyle.row(L("When restoring physical displays"), blackoutRecoveryButton)]),
+            SettingsStyle.group([SettingsStyle.row(L("When restoring physical displays"), blackoutRecoveryButton)] +
+                PrivacyScreenPowerSource.allCases.map { SettingsStyle.row($0.label, privacyIdleButtons[$0]!) }),
             SettingsStyle.heading(L("Permissions")),
             SettingsStyle.group([SettingsStyle.row(L("Input Monitoring"), inputMonitoringButton,
                 detail: inputMonitoringStatus)]),
@@ -312,6 +322,14 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
             blackoutRecoveryButton.item(at: index)?.title = option.title
             if option == selection { blackoutRecoveryButton.selectItem(at: index) }
         }
+        for (source, button) in privacyIdleButtons {
+            for (index, minutes) in PrivacyScreenPowerSource.minuteOptions.enumerated() {
+                button.item(at: index)?.title = minutes == 0 ? L("Never") : minutes == 1 ? L("1 minute") : L("{0} minutes", String(minutes))
+                if source.minutes(in: defaults) == minutes { button.selectItem(at: index) }
+            }
+            button.isEnabled = selection == .privacyScreen
+            button.setAccessibilityLabel(source.label)
+        }
         blackoutRecoveryButton.setAccessibilityLabel(L("When restoring physical displays"))
     }
 
@@ -319,6 +337,13 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         guard let raw = blackoutRecoveryButton.selectedItem?.representedObject as? String,
               let option = BlackoutRecoveryPreference(rawValue: raw) else { return }
         defaults.set(option.rawValue, forKey: BlackoutRecoveryPreference.key)
+        refreshBlackoutRecovery()
+    }
+
+    @objc private func privacyIdleChanged(_ sender: NSPopUpButton) {
+        guard let source = privacyIdleButtons.first(where: { $0.value === sender })?.key,
+              let minutes = sender.selectedItem?.representedObject as? Int else { return }
+        defaults.set(minutes, forKey: source.key)
     }
 
     @objc private func confirmReset() {

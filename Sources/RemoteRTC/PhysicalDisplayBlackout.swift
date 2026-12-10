@@ -348,6 +348,18 @@ public struct BlackoutLayout: Codable, Sendable {
             mirrors.allSatisfy { CGDisplayMirrorsDisplay($0.key) == $0.value }
     }
 
+    fileprivate static func disconnectOutputs(_ ids: some Sequence<UInt32>) -> Bool {
+        var transaction: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&transaction) == .success, let transaction else { return false }
+        for id in ids where CGDisplayIsOnline(id) != 0 {
+            guard APConfigureDisplayEnabled(transaction, id, false) == .success else {
+                CGCancelDisplayConfiguration(transaction)
+                return false
+            }
+        }
+        return CGCompleteDisplayConfiguration(transaction, .forSession) == .success
+    }
+
     @MainActor
     fileprivate func reconnectForAuthentication(mayReconnect: () -> Bool) async -> Bool {
         guard localAuthentication == true, !authenticationMirrors.isEmpty, onlyVirtualOnline,
@@ -596,6 +608,22 @@ public enum PhysicalDisplayWatchdog {
         }
     }
 
+    static func rearmAfterIdle(in directory: URL, observeInput: () -> Bool, disconnect: () -> Bool,
+                               isolated: () -> Bool, pause: () async throws -> Void) async throws {
+        guard observeInput(), disconnect() else { throw RemoteError.message("Privacy display disconnect failed.") }
+        for _ in 0..<30 {
+            if isolated() {
+                // Clear the wake request first so the host cannot present the previous cycle again.
+                for name in ["authentication-requested", "authentication-ready", "authentication-idle", "authentication-presented"] {
+                    try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+                }
+                return
+            }
+            try await pause()
+        }
+        throw RemoteError.message("Physical displays remained online.")
+    }
+
     public static func run(directory: URL) async -> Int32 {
         let file = directory.appendingPathComponent("layout.json")
         guard let data = try? Data(contentsOf: file), data.count < 65536,
@@ -649,6 +677,22 @@ public enum PhysicalDisplayWatchdog {
             let lease = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent("lease").path)[.modificationDate] as? Date
             if now - began > 8 && (lease == nil || Date().timeIntervalSince(lease!) > 8) { reason = "heartbeat-expired"; break }
             if active && CGDisplayIsOnline(layout.virtualID) != 1 { reason = "virtual-display-lost"; break }
+            if authenticationRequested, FileManager.default.fileExists(atPath: directory.appendingPathComponent("authentication-idle").path) {
+                do {
+                    guard layout.privacyDisplaysOnline, let outputs = layout.replacements?.keys else {
+                        throw RemoteError.message("The privacy display topology changed.")
+                    }
+                    try await rearmAfterIdle(in: directory, observeInput: input.start,
+                        disconnect: { BlackoutLayout.disconnectOutputs(outputs) }, isolated: { layout.onlyVirtualOnline },
+                        pause: { try await Task.sleep(for: .milliseconds(100)) })
+                    authenticationRequested = false
+                    input.requested = false
+                    presentationSince = nil
+                    lastKeyboardCheck = nil
+                } catch {
+                    reason = "privacy-idle-disconnect-failed"; break
+                }
+            }
             if authenticationRequested && presentationSince == nil &&
                 FileManager.default.fileExists(atPath: directory.appendingPathComponent("authentication-presented").path) {
                 presentationSince = now
@@ -742,15 +786,14 @@ public final class PhysicalDisplayBlackout {
     public func disconnectAuthenticationDisplays() {
         guard isPresentingAuthentication, let layout,
               let physical = layout.replacements?.keys else { return }
-        var transaction: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&transaction) == .success, let transaction else { return }
-        for id in physical where CGDisplayIsOnline(id) == 1 {
-            guard APConfigureDisplayEnabled(transaction, id, false) == .success else {
-                CGCancelDisplayConfiguration(transaction)
-                return
-            }
+        _ = BlackoutLayout.disconnectOutputs(physical)
+    }
+
+    public func requestIdleDisconnect() throws {
+        guard authenticationPresentationConfirmed, isIsolated else {
+            throw RemoteError.message("The physical display privacy screen could not be opened.")
         }
-        _ = CGCompleteDisplayConfiguration(transaction, .forSession)
+        try Data().write(to: directory.appendingPathComponent("authentication-idle"), options: .atomic)
     }
     public static var isAvailable: Bool { BlackoutLayout.supported }
     public static var canObserveLocalInput: Bool { CGPreflightListenEventAccess() }
@@ -830,7 +873,7 @@ public final class PhysicalDisplayBlackout {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         for name in ["ready", "active", "committed", "restore", "recovering", "result.json",
                      "system-lock-requested", "physical-outputs-restored",
-                     "authentication-requested", "authentication-presented", "authentication-ready"] {
+                     "authentication-requested", "authentication-presented", "authentication-ready", "authentication-idle"] {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
         layout = saved

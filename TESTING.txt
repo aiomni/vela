@@ -121,6 +121,12 @@ Intrusive live tests are not routine validation:
   watchdog must be ready before disabling physical displays. Add --companion-blackout
   to exercise the companion active-state recovery path with a 15-second restoration
   timeout. Provide real local input after the physical outputs disconnect.
+- For live privacy idle acceptance, choose the Vela Privacy Screen and a one-minute
+  timeout on the current power source. Wake it, use local input near expiry, then
+  leave it idle for a full minute. Confirm the physical outputs disconnect, the
+  remote session keeps its original displays, and local input can wake the privacy
+  screen again. Repeat with a pending password prompt, Never, and a successful
+  unlock just before expiry. Check the watchdog result on any fallback.
 - For companion blackout acceptance, use the signed app with Input Monitoring
   granted. Hover over the companion and choose Disconnect physical displays.
   Repeat from the Vela menu in the menu bar with the companion hidden. Verify the

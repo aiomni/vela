@@ -105,6 +105,8 @@ In **Settings → Awake → When restoring physical displays**, choose what appe
 - **Show macOS lock screen** locks the session before reconnecting the physical displays and uses a black transition while the layout is restored. Unlock the Mac as usual.
 - **Show Vela Privacy Screen** covers the physical displays while macOS stays unlocked and the virtual displays and remote video remain active. Click **Unlock Physical Displays…** and verify with Touch ID or your Mac login password. Remote keyboard and mouse input is paused until the original display layout is restored. If Vela cannot show the privacy screen, recovery falls back to the macOS lock screen.
 
+After local input wakes the Vela Privacy Screen, it disconnects the physical outputs again after 5 minutes of inactivity on battery or 10 minutes on a power adapter. Adjust each timeout in **Settings → Awake → Display blackout**, or choose **Never**. The virtual displays stay connected. Use the local keyboard or mouse to wake the privacy screen again.
+
 The Vela Privacy Screen is an application window. An abnormal exit can expose desktop content before the recovery watchdog locks macOS. Use **Show macOS lock screen** for system-level locking.
 
 Manual and Agent keep-awake share the selected mode. Agent working detection uses a `caffeinate` child process or roughly 60 seconds of CPU activity; choose process-presence mode for low-CPU network waits. Detection is local to the current user, so remote or container processes are not visible.

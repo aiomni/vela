@@ -81,6 +81,24 @@ func verifySettingsControls() {
 
     let suite = "Vela.controls.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
+    for source in PrivacyScreenPowerSource.allCases {
+        precondition(source.minutes(in: defaults) == (source == .battery ? 5 : 10))
+        for minutes in PrivacyScreenPowerSource.minuteOptions {
+            defaults.set(minutes, forKey: source.key)
+            precondition(source.minutes(in: defaults) == minutes)
+            let limit = TimeInterval(minutes * 60)
+            for shown in [0, limit - 1, limit, limit + 300] {
+                for idle in [0, limit - 1, limit, limit + 300] {
+                    precondition(PrivacyScreenPowerSource.expired(minutes: minutes, sincePresentation: shown, sinceInput: idle)
+                        == (minutes != 0 && shown >= limit && idle >= limit))
+                }
+            }
+        }
+        defaults.set(-1, forKey: source.key)
+        precondition(source.minutes(in: defaults) == (source == .battery ? 5 : 10))
+        defaults.removeObject(forKey: source.key)
+    }
+    print("PASS: privacy wake idle limits respect local activity, power source, and Never")
     verifyShortcutRows(defaults: defaults)
     let pet = try! PetController(defaults: defaults)
     defer { pet.hide(); defaults.removePersistentDomain(forName: suite) }
