@@ -335,22 +335,19 @@ final class BlackoutProperties: XCTestCase {
         }
     }
 
-    func testDisplacedStandaloneFullscreenWindowsGetOneMoveAttempt() {
-        let replacements: [UInt32] = [148, 149, 150, 151]
-        for target in replacements {
-            for actual in replacements.map(Optional.some) + [nil] {
-                for kind: CompanionWindowSpaces.Presentation in [.windowed, .tiled, .fullscreen] {
-                    for attempted in [false, true] {
-                        let action = CompanionWindowLayout.fullscreenPlacement(actual: actual, target: target,
-                                                                               presentation: kind, attempted: attempted)
-                        let context = "actual=\(String(describing: actual)), target=\(target), kind=\(kind), attempted=\(attempted)"
-                        XCTAssertEqual(action == .move, kind == .fullscreen && actual != target && !attempted, context)
-                        XCTAssertEqual(action == .alreadyPlaced, actual == target && !attempted, context)
-                        XCTAssertEqual(action == .unknownSpace, kind != .fullscreen && actual != target, context)
-                    }
-                }
-            }
+    func testMissionControlThumbnailCoordinatesAndBlankDropArea() throws {
+        let strip = CGRect(x: -2560, y: 0, width: 2560, height: 146)
+        let centered = [-1472, -1280, -1088].map { CGRect(x: CGFloat($0), y: 77.5, width: 190, height: 129) }
+        let expected = centered.map { $0.offsetBy(dx: -95, dy: -64.5) }
+        for reported in [centered, expected] {
+            let frames = try XCTUnwrap(CompanionMissionControl.thumbnailFrames(reported, strip: strip))
+            XCTAssertEqual(frames, expected)
+            let drop = CGPoint(x: try XCTUnwrap(frames.last).maxX + 35, y: 77.5)
+            XCTAssertTrue(strip.contains(drop))
+            XCTAssertFalse(frames.contains { $0.contains(drop) })
         }
+        XCTAssertNil(CompanionMissionControl.thumbnailFrames(Array(centered.reversed()), strip: strip))
+        XCTAssertNil(CompanionMissionControl.thumbnailFrames([centered[0]], strip: strip))
     }
 
     @MainActor

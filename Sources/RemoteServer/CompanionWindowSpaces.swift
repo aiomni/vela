@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 /// WindowServer bounds on an inactive desktop can be expressed on a different
-/// display. Read Space ownership separately; all window changes still use AX.
+/// display. Read Space ownership and ordering independently of apparent window geometry.
 struct CompanionWindowSpaces {
     enum Presentation { case windowed, fullscreen, tiled }
     private typealias Connection = @convention(c) () -> Int32
@@ -26,6 +26,8 @@ struct CompanionWindowSpaces {
     }()
 
     private var displays: [UInt64: CGDirectDisplayID] = [:]
+    private(set) var orderedSpaces: [CGDirectDisplayID: [UInt64]] = [:]
+    private(set) var tileSpaces: [CGWindowID: UInt64] = [:]
     private var tileDisplays: [CGWindowID: CGDirectDisplayID] = [:]
     private(set) var presentations: [CGWindowID: Presentation] = [:]
     init(ids: [CGDirectDisplayID]) {
@@ -47,12 +49,16 @@ struct CompanionWindowSpaces {
             guard let spaces = entry["Spaces"] as? [[String: Any]] else { continue }
             for space in spaces {
                 if let key = space["ManagedSpaceID"] as? UInt64, let uuid = entry["Display Identifier"] as? String {
-                    displays[key] = byUUID[uuid]
+                    if let display = byUUID[uuid] {
+                        displays[key] = display
+                        orderedSpaces[display, default: []].append(key)
+                    }
                 }
                 guard let layout = space["TileLayoutManager"] as? [String: Any],
                       let tiles = layout["TileSpaces"] as? [[String: Any]] else { continue }
                 for tile in tiles {
                     if let id = tile["fs_wid"] as? CGWindowID {
+                        tileSpaces[id] = space["ManagedSpaceID"] as? UInt64
                         if let uuid = entry["Display Identifier"] as? String { tileDisplays[id] = byUUID[uuid] }
                         presentations[id] = tiles.count == 1 ? .fullscreen : .tiled
                     }

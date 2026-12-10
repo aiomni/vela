@@ -162,7 +162,8 @@ Intrusive live tests are not routine validation:
   Use stage=virtual and stage=physical-return in companion-window-layout. Verify each
   window number's source, target, actual display, position and size matches
   in companion-window-layout against an independent WindowServer readback.
-  For a fullscreen move also verify re-entry on the destination. Split View
+  For each fullscreen move, check that the same Space ID reaches its target
+  with one tile and zero fullscreen exit events. Split View
   should stay intact. Check the explicit reason for each unmatched window.
   Before enabling virtual display cleanup, verify a privacy-screen cycle and
   app quit do not request administrator authorization for cleanup. Enable the
