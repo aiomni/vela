@@ -292,6 +292,44 @@ hardware/on-screen keyboard and text input, fixed magnification when the keyboar
 opens, cancellation, view-only permission preservation, and recovery overlay bounds.
 Current acceptance is in Design/vela-remote-zoom-2026-11-04.md.
 
+Vela Connect immersive control (isolated, no keyboard capture or input injection):
+  swift test --filter Immersive
+  swift build -c debug --product VelaConnect
+  .build/debug/VelaConnect --viewport-test
+The tests use a synthetic event sink, a mock presentation, two local WebRTC
+peers and hidden AppKit windows. They cover delayed replies, event routing,
+coordinate bounds, input release, restoring zoom and pan, and waiting for a
+fresh click. They do not change permissions or verify macOS shortcut handling.
+
+Live immersive acceptance (two authorized Macs, real capture and remote input):
+Repeat with Vela Connect on macOS 26 and 27. Record versions, builds, screen
+arrangement and the actual local and remote response for every step. Avoid
+private content, use a disposable document, and do not log typed text.
+  1. Check that sign-in, a current unlocked video frame and host input access
+     are required. Deny each viewer permission in turn and confirm normal
+     viewing survives with a useful explanation. Try a host without support.
+  2. From a zoomed, panned window, select Immersive control. Confirm the host
+     name and exit hint briefly appear over the picture. Confirm the toolbars,
+     menu bar, Dock and local cursor disappear. Repeat from normal full screen.
+  3. Verify Cmd-Tab, Cmd-Space, Ctrl-Left/Right, Cmd-Q on a disposable remote
+     app, both sides of the modifiers, Chinese composition and a plain Escape.
+     Each should act once on the host and leave local applications unchanged.
+  4. With a second controller display, move through every edge and corner,
+     including letterboxing. Verify one visible pointer on the selected remote
+     display, left/right/double click, drag and drop, and two-finger scrolling
+     on both axes. Include a remote display left of the primary.
+  5. Press Ctrl-Option-Escape while dragging with a modifier held. Check local
+     cursor, shortcuts, window, zoom and pan immediately return, the session
+     stays connected and the host releases all held inputs. No hover, typing
+     or scrolling may reach the host until a new click on the picture.
+  6. Repeat with focus loss, sleep, revoked permissions and interrupted control
+     traffic. Check local control returns even without a reply. Measure time
+     from the final accepted heartbeat to host key/button release (at most
+     1.5 seconds). Use monotonic timing and counts only. Reconnection or a
+     late reply must never recapture input. Check the local Force Quit dialog
+     remains available, then cancel it. Verify ordinary and browser sessions.
+See Design/vela-connect-immersive-control-2026-12-13.md for evidence and gaps.
+
 CoreHID native touchscreen experiment (isolated; not normal Vela startup):
   swift build -c debug --product VelaTouchLab
   swift test --filter TouchLabCoreTests

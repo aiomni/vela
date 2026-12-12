@@ -54,6 +54,15 @@ The selected macOS account is the local account running Vela. Its password is ve
 
 Address-based connections use direct LAN or VPN reachability. HTTPS carries the page and signaling. WebRTC negotiates media ports with a preference for UDP.
 
+### Immersive control
+
+1. Update Vela on both Macs. In Vela Connect, sign in, select a display and wait for a live, unlocked desktop with input available. Choose **Immersive control**.
+2. If prompted on the controller Mac, allow **Vela Connect** in **System Settings → Privacy & Security** under **Input Monitoring** and **Device Control and Data Access** (**Accessibility** on macOS 26). These permissions are separate from Vela's host permissions. Reopen Vela Connect if macOS requests it, then select the mode again.
+3. Check the computer name in the brief full-screen banner. Use the remote keyboard layout and input method. Try **⌘Tab**, **⌘Space** and **⌃←/→** with the host's default shortcuts. **⌘Q** targets the remote app. A single **Esc** goes to the remote Mac. The pointer stays inside the selected desktop. Option-scroll and two-finger scrolling both go to the host. macOS can reserve system gestures, so use **⌃←/→** for Spaces and **⌃↑** for Mission Control.
+4. Press **Control + Option + Esc** to restore the previous window, zoom and scroll position. The connection stays open. Click the picture to resume ordinary input or choose **Immersive control** again.
+
+Losing focus, sleep, lost permissions, stale video, or a failed input channel releases capture. Reconnecting requires a fresh choice to enter. System emergency shortcuts remain local. Ordinary **Full screen** and browser controls keep their existing behavior.
+
 ### Self-hosted internet access
 
 Deploy the [Cloudflare signaling service](../self-host/cloudflare/README.md) in your account, then pair Vela Connect over your local network. Select the saved Mac from outside the home network. WebRTC uses direct connectivity when available and Cloudflare TURN for relayed connections.

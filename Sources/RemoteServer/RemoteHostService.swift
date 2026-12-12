@@ -1539,6 +1539,7 @@ public final class RemoteHostService {
         struct Offer: Decodable {
             let sdp: String; let displayID: UInt32; let quality: DesktopQuality
             let stream: RemoteStreamFeedback?; let hevc: Bool?
+            let immersiveControl: Bool?
         }
         guard let offer = try? JSONDecoder().decode(Offer.self, from: body), offer.sdp.utf8.count <= 65536, offer.stream?.isValid != false else {
             return .error("Invalid connection request.", status: 400)
@@ -1621,11 +1622,20 @@ public final class RemoteHostService {
             capture.frameIdentity = peer.frameIdentity
             self.peer = peer; self.controller = token; self.mediaID = UUID().uuidString
             lastHeartbeat = now
+            let acknowledge: ((RemoteInputReceipt) -> Bool)? = offer.immersiveControl == true
+                ? { [weak peer] receipt in
+                    guard let peer, peer.inputChannelsReady else { return false }
+                    return peer.sendReceipt(receipt)
+                } : nil
             peer.onInput = { [weak self, weak peer] data, pointer in
                 guard let self, let peer, self.peer === peer, self.controller == token,
                       self.sessions.validate(token, now: self.now, touch: false) else { return }
                 guard self.inputReady, self.desktopSession == DesktopSessionSnapshot.current() else { self.input.enabled = false; return }
-                self.input.receive(data, pointerChannel: pointer)
+                self.input.receive(data, pointerChannel: pointer, acknowledge: acknowledge)
+            }
+            peer.onInputChannelClosed = { [weak self, weak peer] in
+                guard let self, let peer, self.peer === peer else { return }
+                self.input.releaseAll()
             }
             peer.onState = { [weak self, weak peer] state in
                 guard let self, let peer, self.peer === peer else { return }
@@ -1683,7 +1693,12 @@ public final class RemoteHostService {
             selectedQuality = offer.quality
             if usePrivacy, peer.connectionState == .connected { privateReconnectDeadline = nil }
             status.state = "connecting"; status.message = "Establishing a live connection"; publish()
-            return .json(["sdp": answer, "mediaID": mediaID])
+            var response = ["sdp": answer, "mediaID": mediaID]
+            if offer.immersiveControl == true {
+                response["immersiveControl"] = "1"
+                response["computerName"] = Host.current().localizedName ?? "Mac"
+            }
+            return .json(response)
         } catch {
             if revision == connectionRevision {
                 if usePrivacy, privateOwner == token, blackout.isIsolated, mayContinue(), safetyReason() == nil {

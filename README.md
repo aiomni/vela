@@ -79,6 +79,8 @@ For coding tasks, turn on **Agent watch** and choose agents in **Settings → Wa
 3. On another Mac, install Vela and open **Vela Connect** from **Settings → Remote**, or use a WebRTC browser on your controller device. If the host lists several addresses, select one reachable from the controller and click **Copy address**. Enter that address on the controller. Compare the certificate fingerprint before trusting it; browser users should follow the [certificate setup](docs/advanced.md#connect-remotely) first.
 4. Sign in, choose a display, and control the Mac. One controller can connect at a time.
 
+In Vela Connect, choose **[Immersive control](docs/advanced.md#immersive-control)** to send keyboard shortcuts, mouse clicks, and trackpad scrolling to the remote desktop in full screen. Press **⌃⌥Esc** to return to this Mac and keep the connection open.
+
 Use a reachable LAN or VPN address. For access over the internet, see [self-hosted setup](self-host/cloudflare/README.md). Remote access requires Vela to be running in a logged-in session; it does not provide first login after boot or FileVault access. Audio, file transfer, and clipboard sync are not supported.
 
 For viewing controls, touch gestures, virtual displays, and remembered browser sign-in, see the [advanced guide](docs/advanced.md).

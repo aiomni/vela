@@ -37,9 +37,22 @@ public struct RemoteInput: Codable, Sendable {
     public var modifiers: [String]?
     public var sequence: UInt64?
     public var displayID: UInt32?
+    /// Only immersive control tags events. Normal viewers keep the original wire format.
+    public var leaseID: UUID?
     public init(type: String) { self.type = type }
+    public static func heartbeat(leaseID: UUID, displayID: UInt32, sequence: UInt64) -> Self {
+        var input = Self(type: "heartbeat")
+        input.leaseID = leaseID
+        input.displayID = displayID
+        input.sequence = sequence
+        return input
+    }
     public func validate() -> Bool {
+        if leaseID != nil && (displayID == nil || type == "text") { return false }
         switch type {
+        case "heartbeat":
+            guard leaseID != nil, sequence != nil, action == nil, code == nil, text == nil,
+                  button == nil, x == nil, y == nil, modifiers == nil, deltaX == nil, deltaY == nil else { return false }
         case "pointer":
             guard let action, ["move", "down", "up"].contains(action),
                   let x, let y, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y),
@@ -47,6 +60,9 @@ public struct RemoteInput: Codable, Sendable {
         case "scroll":
             guard let deltaX, let deltaY, deltaX.isFinite, deltaY.isFinite,
                   abs(deltaX) <= 2000, abs(deltaY) <= 2000, displayID != nil else { return false }
+            if leaseID != nil {
+                guard let x, let y, (0...1).contains(x), (0...1).contains(y) else { return false }
+            }
         case "key":
             guard let code, KeyMap.macKeyCode[code] != nil, ["down", "up"].contains(action ?? "") else { return false }
         case "text":
@@ -54,7 +70,23 @@ public struct RemoteInput: Codable, Sendable {
         case "release": break
         default: return false
         }
-        return (modifiers ?? []).count <= 4 && (modifiers ?? []).allSatisfy { ["shift", "control", "alt", "meta"].contains($0) }
+        let allowed = leaseID == nil ? ["shift", "control", "alt", "meta"] : ["shift", "control", "alt", "meta", "capsLock"]
+        return (modifiers ?? []).count <= allowed.count && (modifiers ?? []).allSatisfy(allowed.contains)
+    }
+}
+
+/// The first acknowledgement also aligns the viewer with the host's visible pointer.
+public struct RemoteInputReceipt: Codable, Sendable {
+    public let leaseID: UUID
+    public let sequence: UInt64
+    public let x: Double?
+    public let y: Double?
+
+    public init(leaseID: UUID, sequence: UInt64, x: Double? = nil, y: Double? = nil) {
+        self.leaseID = leaseID
+        self.sequence = sequence
+        self.x = x
+        self.y = y
     }
 }
 

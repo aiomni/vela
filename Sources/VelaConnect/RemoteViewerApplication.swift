@@ -55,6 +55,13 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     private let qualityButton = NSPopUpButton()
     private let streamPreference = NSPopUpButton()
     private let zoomButton = NSPopUpButton()
+    private let immersiveButton = NSButton(title: L("Immersive control"), target: nil, action: nil)
+    private var immersive: ImmersiveControl?
+    private var immersiveComputer: String?
+    private var immersiveDisplayID: UInt32?
+    private var displayRevision = UUID()
+    private var changingDisplay = false
+    private var immersiveNotice: (text: String, until: TimeInterval)?
     private let streamStatus = NSTextField(labelWithString: "")
     private var streamPresentation: (codec: String, reason: String?, state: String?)?
     private let losslessButton = NSButton(checkboxWithTitle: L("Lossless text enhancement"), target: nil, action: nil)
@@ -131,8 +138,16 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         savedPair = try? CloudVault.load(CloudPair.self, account: savedAccount)
         cloudConnectButton.target = self; cloudConnectButton.action = #selector(connectCloud)
         pairButton.target = self; pairButton.action = #selector(pairCloud)
-        let cloudActions = NSStackView(views: [cloudConnectButton, cloudPresence, pairButton])
+        immersiveButton.target = self
+        immersiveButton.action = #selector(enterImmersiveControl)
+        immersiveButton.setAccessibilityLabel(L("Immersive control"))
+        immersiveButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        cloudPresence.lineBreakMode = .byTruncatingTail
+        cloudPresence.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let cloudActions = NSStackView(views: [cloudConnectButton, cloudPresence, pairButton, NSView(), immersiveButton])
         stack.addArrangedSubview(cloudActions)
+        cloudActions.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        refreshImmersiveButton()
         refreshCloudButtons(); updatePresence()
         displayButton.target = self; displayButton.action = #selector(changeDisplay)
         qualityButton.addItems(withTitles: [L("Smooth · 1080p / 60"), L("Clear · 1440p / 30"), L("Full resolution · Up to 4K")])
@@ -199,13 +214,65 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
         editItem.submenu = editMenu; menu.addItem(editItem); NSApp.mainMenu = menu
         languageObserver = NotificationCenter.default.addObserver(forName: Localization.didChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { LocalizationUI.refreshWindows(); self?.renderStreamStatus(); self?.refreshCloudButtons() }
+            MainActor.assumeIsolated {
+                LocalizationUI.refreshWindows(); self?.renderStreamStatus(); self?.refreshCloudButtons()
+                self?.refreshImmersiveButton()
+            }
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     private var selectedDisplay: UInt32? { (displayButton.selectedItem?.representedObject as? RemoteDisplay)?.id }
     private var quality: DesktopQuality { DesktopQuality.allCases[max(0, qualityButton.indexOfSelectedItem)] }
     func applicationDidBecomeActive(_ notification: Notification) { updatePresence() }
+    private var immersiveReady: Bool {
+        guard let peer, let displayID = immersiveDisplayID else { return false }
+        return token != nil && mediaID != nil && reconnectTask == nil && !restoringDisplays && !changingDisplay &&
+            peer.connectionState == .connected && peer.inputChannelsReady &&
+            selectedDisplay == displayID && surface.displayID == displayID && surface.inputAllowed && surface.hasLiveVideo
+    }
+    private func refreshImmersiveButton() {
+        immersiveButton.isEnabled = immersive == nil && immersiveReady
+        immersiveButton.toolTip = L("Control the remote Mac in full screen. Press ⌃⌥Esc to return to this Mac.")
+    }
+    private func showImmersiveNotice(_ text: String) {
+        immersiveNotice = (text, ProcessInfo.processInfo.systemUptime + 6)
+        message.stringValue = text
+    }
+    @objc private func enterImmersiveControl() {
+        guard immersive == nil else { return }
+        guard immersiveReady, window.isKeyWindow, let displayID = immersiveDisplayID,
+              let peer, window.makeFirstResponder(nil) else {
+            refreshImmersiveButton()
+            showImmersiveNotice(L("Wait for live video and input access before starting immersive control."))
+            return
+        }
+        guard let computer = immersiveComputer else {
+            showImmersiveNotice(L("Update Vela on the host Mac to use immersive control."))
+            return
+        }
+        guard ImmersivePresentation.checkPermissions(in: window) else { return }
+        let previousRouting = surface.routing
+        surface.releaseAll()
+        surface.routing = .immersive
+        let control = ImmersiveControl(displayID: displayID, computer: computer,
+            presentation: ImmersivePresentation(owner: window, viewport: viewport),
+            sessionReady: { [weak self, weak peer] in
+                guard let self, let peer, self.peer === peer, self.immersiveDisplayID == displayID else { return false }
+                return self.immersiveReady
+            }, send: { [weak peer] input in peer?.sendInput(input) == true },
+            didEnd: { [weak self] reason in
+                guard let self else { return }
+                let entered = self.immersive?.didEnter == true
+                self.surface.routing = entered ? .waitingForClick : previousRouting
+                self.immersive = nil
+                self.refreshImmersiveButton()
+                if let reason { self.showImmersiveNotice(reason) }
+                else if entered { self.showImmersiveNotice(L("Back on this Mac. Click the remote screen to control it again.")) }
+            })
+        immersive = control
+        refreshImmersiveButton()
+        control.start()
+    }
     private func updatePresence() {
         presenceCheck?.cancel()
         guard let pair = savedPair else { cloudPresence.stringValue = ""; return }
@@ -337,11 +404,25 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         peerStartedAt = ProcessInfo.processInfo.systemUptime; lastDecodedFrames = 0
         receiverMetrics = DesktopStreamMetrics()
         self.peer = peer; surface.displayID = displayID
-        peer.onVideo = { [weak self] track in guard let self else { return }; track.add(self.surface.videoSink) }
+        peer.onInput = { [weak self, weak peer] data, pointer in
+            guard let self, let peer, self.peer === peer, let immersive = self.immersive, !pointer,
+                  let receipt = try? JSONDecoder().decode(RemoteInputReceipt.self, from: data) else { return }
+            immersive.receive(receipt)
+        }
+        peer.onInputChannelClosed = { [weak self, weak peer] in
+            guard let self, let peer, self.peer === peer else { return }
+            self.immersive?.channelFailed()
+            self.refreshImmersiveButton()
+        }
+        peer.onVideo = { [weak self, weak peer] track in
+            guard let self, let peer, self.peer === peer else { return }
+            track.add(self.surface.videoSink)
+        }
         peer.onState = { [weak self, weak peer] state in
             guard let self, let peer, self.peer === peer else { return }
             if state == .connected { self.peerStartedAt = ProcessInfo.processInfo.systemUptime; self.retries = 0; self.message.stringValue = L("Connected · Click the screen to control · ⌃⌥Esc releases the keyboard") }
-            if state == .failed || state == .disconnected {
+            if state != .connected { self.immersive?.channelFailed(); self.refreshImmersiveButton() }
+            if state == .failed || state == .disconnected || state == .closed {
                 self.surface.releaseAll(); self.surface.inputAllowed = false; self.scheduleReconnect()
             }
         }
@@ -351,11 +432,15 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             self.surface.lossless.receive(data)
         }
         let offer = try await peer.makeOffer()
-        let answer = try await object("offer", body: ["sdp": offer, "displayID": displayID, "quality": quality.rawValue, "stream": try JSONSerialization.jsonObject(with: JSONEncoder().encode(currentStreamFeedback())), "hevc": attemptedHEVC])
+        let answer = try await object("offer", body: ["sdp": offer, "displayID": displayID, "quality": quality.rawValue, "stream": try JSONSerialization.jsonObject(with: JSONEncoder().encode(currentStreamFeedback())), "hevc": attemptedHEVC, "immersiveControl": true])
         guard connectionGeneration == generation, let sdp = answer["sdp"] as? String, let id = answer["mediaID"] as? String else {
             throw RemoteError.message(L("Connection canceled or invalid response."))
         }
         mediaID = id
+        if answer["immersiveControl"] as? String == "1" {
+            let name = (answer["computerName"] as? String)?.components(separatedBy: .controlCharacters).joined()
+            immersiveComputer = String((name?.isEmpty == false ? name : nil)?.prefix(128) ?? "Mac")
+        }
         try await peer.accept(answer: sdp)
         if peer.videoCodec != "H265" { attemptedHEVC = false }
         message.stringValue = L("Establishing a live video connection…")
@@ -365,7 +450,13 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     }
     private func poll() async {
         guard !polling, let peer, let mediaID, let token else { return }
-        polling = true; defer { polling = false }
+        polling = true
+        defer {
+            polling = false
+            refreshImmersiveButton()
+            if let notice = immersiveNotice, ProcessInfo.processInfo.systemUptime < notice.until,
+               immersiveReady { message.stringValue = L(notice.text) }
+        }
         let generation = connectionGeneration
         do {
             let pending = peer.localCandidates
@@ -381,6 +472,8 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                 }
                 localCandidateCount = pending.count
             }
+            // Only a poll started after the latest display change may confirm that display.
+            let revision = changingDisplay ? nil : displayRevision
             let value = try await object("poll")
             guard generation == connectionGeneration, self.token == token else { return }
             guard value["mediaID"] as? String == mediaID else { throw RemoteError.message(value["message"] as? String ?? L("The session has ended.")) }
@@ -413,13 +506,13 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                     ? L("Private display only · Unlock in the macOS password field")
                     : L("Mac is locked: click the system password field, enter the password, and press Return to unlock.")
             } else if value["inputPermission"] as? Bool == false {
-                message.stringValue = L("View only: grant Accessibility access on the host Mac.")
+                message.stringValue = L("View only. Allow remote input for Vela on the host Mac.")
             } else if session?["state"] as? String == "blackout" {
                 message.stringValue = L("Virtual display only: local keyboard or mouse input restores physical displays.")
             } else if peer.connectionState == .connected {
                 message.stringValue = L("Connected · Click the screen to control · ⌃⌥Esc releases the keyboard")
             }
-            if let rawDisplays = value["displays"], let selected = value["displayID"] as? UInt32 {
+            if revision == displayRevision, let rawDisplays = value["displays"], let selected = value["displayID"] as? UInt32 {
                 let data = try JSONSerialization.data(withJSONObject: rawDisplays)
                 let displays = try JSONDecoder().decode([RemoteDisplay].self, from: data)
                 if selectedDisplay != selected || displayButton.numberOfItems != displays.count {
@@ -427,6 +520,13 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                 }
                 surface.displayID = selected
             }
+            let desktopAvailable = ["local", "blackout"].contains(session?["state"] as? String ?? "") &&
+                !surface.renderer.isHidden && surface.inputAllowed && revision == displayRevision
+            let confirmedDisplay = desktopAvailable ? value["displayID"] as? UInt32 : nil
+            if confirmedDisplay != immersiveDisplayID { surface.requireFreshVideo() }
+            immersiveDisplayID = confirmedDisplay
+            if let immersive, !immersiveReady || immersive.displayID != immersiveDisplayID { immersive.interrupt() }
+            refreshImmersiveButton()
             let data = try JSONSerialization.data(withJSONObject: value["candidates"] ?? [])
             let candidates = try JSONDecoder().decode([RemoteICECandidate].self, from: data)
             for candidate in candidates.dropFirst(remoteCandidateCount) { try await peer.add(candidate) }
@@ -453,7 +553,11 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             }
             let feedback = currentStreamFeedback(decode: sample.decodeMilliseconds, dropped: sample.droppedFrameRatio)
             _ = try? await object("stream-feedback", body: ["mediaID": mediaID, "feedback": try JSONSerialization.jsonObject(with: JSONEncoder().encode(feedback))])
-        } catch { message.stringValue = L(error.localizedDescription); scheduleReconnect() }
+        } catch {
+            guard generation == connectionGeneration else { return }
+            immersive?.channelFailed()
+            message.stringValue = L(error.localizedDescription); scheduleReconnect()
+        }
     }
     private func showDisplays(_ displays: [RemoteDisplay], selected: UInt32?) {
         displayButton.removeAllItems()
@@ -466,6 +570,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
 
     @objc private func restorePhysicalDisplays() {
         guard let mediaID, !restoringDisplays else { return }
+        immersive?.stop()
         var showDesktop = false
         if privateDesktopVisible {
             let alert = NSAlert()
@@ -489,6 +594,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
     }
     private func scheduleReconnect() {
+        immersive?.channelFailed()
         guard reconnectTask == nil, token != nil, retries < 5 else { return }
         retries += 1
         reconnectTask = Task { [weak self] in
@@ -544,6 +650,11 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         return (try JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
     private func closePeer() {
+        immersive?.stop()
+        immersiveComputer = nil; immersiveDisplayID = nil; immersiveNotice = nil
+        changingDisplay = false
+        displayRevision = UUID()
+        refreshImmersiveButton()
         connectionGeneration = UUID()
         streamPresentation = nil; renderStreamStatus()
         surface.releaseAll(); surface.inputAllowed = false
@@ -566,13 +677,26 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     }
     @objc private func disconnectAction() { Task { await disconnect(notify: true); message.stringValue = L("Disconnected") } }
     @objc private func changeDisplay() {
+        immersive?.stop()
+        immersiveDisplayID = nil
+        refreshImmersiveButton()
         surface.releaseAll()
         guard let displayID = selectedDisplay, let mediaID else { return }
+        let revision = UUID()
+        displayRevision = revision
+        changingDisplay = true
         Task {
+            guard displayRevision == revision else { return }
+            defer { if displayRevision == revision { changingDisplay = false } }
             do {
                 _ = try await object("display", body: ["mediaID": mediaID, "displayID": displayID, "quality": quality.rawValue])
+                guard displayRevision == revision else { return }
                 surface.displayID = displayID
-            } catch { message.stringValue = L(error.localizedDescription) }
+                surface.requireFreshVideo()
+            } catch {
+                guard displayRevision == revision else { return }
+                message.stringValue = L(error.localizedDescription)
+            }
         }
     }
     private func renderStreamStatus() {
@@ -590,9 +714,11 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     }
     private func currentStreamFeedback(decode: Double? = nil, dropped: Double? = nil) -> RemoteStreamFeedback {
         let scale = surface.window?.backingScaleFactor ?? 1
+        let size = viewport.immersive ? surface.bounds.size : viewport.bounds.size
+        let fit = viewport.immersive || viewport.zoom == nil
         return RemoteStreamFeedback(preference: RemoteStreamPreference.allCases[max(0, streamPreference.indexOfSelectedItem)], lossless: losslessButton.state == .on,
-            viewportWidth: viewport.zoom == nil ? max(1, min(16384, Int(viewport.bounds.width * scale))) : nil,
-            viewportHeight: viewport.zoom == nil ? max(1, min(16384, Int(viewport.bounds.height * scale))) : nil,
+            viewportWidth: fit ? max(1, min(16384, Int(size.width * scale))) : nil,
+            viewportHeight: fit ? max(1, min(16384, Int(size.height * scale))) : nil,
             decodeMilliseconds: decode, droppedFrameRatio: dropped)
     }
     @objc private func changeZoom() {
@@ -628,27 +754,34 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     }
     @objc private func sendText() {
         let field = lockTextField.isHidden ? textField : lockTextField
-        guard !field.stringValue.isEmpty, surface.inputAllowed else { return }
+        guard !field.stringValue.isEmpty, surface.inputAllowed, surface.routing == .ordinary else { return }
         var input = RemoteInput(type: "text"); input.text = field.stringValue
         guard input.validate() else { message.stringValue = L("Send at most 8192 bytes at a time. Split longer text into smaller parts."); return }
         peer?.sendInput(input); field.stringValue = ""; window.makeFirstResponder(surface)
     }
     @objc private func fullscreen() { window.toggleFullScreen(nil) }
     @objc private func releaseKeys() { surface.releaseAll(); window.makeFirstResponder(addressField) }
-    func windowDidResignKey(_ notification: Notification) { surface.releaseAll(); lockTextField.stringValue = "" }
-    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+    func windowDidResignKey(_ notification: Notification) {
+        if immersive?.requesting == true { immersive?.interrupt() }
+        surface.releaseAll(); lockTextField.stringValue = ""
+    }
+    func windowWillClose(_ notification: Notification) { immersive?.stop(); NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        immersive?.stop()
         Task { await disconnect(notify: true); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
 }
 
 @MainActor
-private final class RemoteDesktopViewport: NSView {
+final class RemoteDesktopViewport: NSView {
     private let scrollView = VelaScrollView(frame: .zero)
     private let surface: RemoteDesktopSurface
     private(set) var zoom: Double?
-    init(surface: RemoteDesktopSurface) {
+    private var savedCenter: NSPoint?
+    var videoSize: CGSize { surface.renderer.frame.size }
+    var immersive: Bool { savedCenter != nil }
+    fileprivate init(surface: RemoteDesktopSurface) {
         self.surface = surface
         super.init(frame: .zero)
         scrollView.hasVerticalScroller = true; scrollView.hasHorizontalScroller = true
@@ -663,6 +796,26 @@ private final class RemoteDesktopViewport: NSView {
         updateDocument()
     }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); updateDocument() }
+    func presentVideo(in container: NSView) {
+        savedCenter = visibleVideoCenter()
+        scrollView.documentView = nil
+        surface.zoom = nil
+        surface.layer?.cornerRadius = 0
+        surface.frame = container.bounds
+        surface.autoresizingMask = [.width, .height]
+        container.addSubview(surface)
+        surface.needsLayout = true
+        surface.layoutSubtreeIfNeeded()
+    }
+    func restoreVideo() {
+        guard let center = savedCenter else { return }
+        savedCenter = nil
+        surface.removeFromSuperview()
+        surface.autoresizingMask = []
+        surface.layer?.cornerRadius = 8
+        scrollView.documentView = surface
+        updateDocument(center: center)
+    }
     func setZoom(_ value: Double?) {
         let center = visibleVideoCenter()
         zoom = value.map { min(4, max(0.25, $0)) }
@@ -674,6 +827,11 @@ private final class RemoteDesktopViewport: NSView {
         return NSPoint(x: (visible.midX - video.minX) / video.width, y: (visible.midY - video.minY) / video.height)
     }
     private func updateDocument(center: NSPoint? = nil) {
+        guard !immersive else {
+            surface.needsLayout = true
+            surface.layoutSubtreeIfNeeded()
+            return
+        }
         let center = center ?? visibleVideoCenter(), visible = scrollView.contentView.bounds.size
         guard visible.width > 0, visible.height > 0 else { return }
         surface.zoom = zoom
@@ -735,6 +893,51 @@ private final class RemoteDesktopViewport: NSView {
                 check(viewport.scrollView.contentView.bounds.origin != origin, "Option scrolling pans the actual native clip view")
             }
         } else { check(false, "Synthetic scroll event creation") }
+        let panned = viewport.visibleVideoCenter()
+        let stage = ImmersiveWindow(frame: NSRect(x: -1440, y: 0, width: 1440, height: 932), safeAreaTop: 32)
+        document.releaseAll()
+        document.routing = .immersive
+        inputs.removeAll()
+        viewport.presentVideo(in: stage.videoContainer)
+        check(!stage.isVisible && stage.canBecomeKey && stage.videoContainer.frame.height == 900,
+              "The borderless window reserves the camera inset without activating capture")
+        check(viewport.immersive && document.window === stage && document.zoom == nil &&
+              document.renderer.frame.size == NSSize(width: 1440, height: 810),
+              "Immersive control fits the same video into a standalone full-screen surface")
+        let hint = stage.showHint(computer: String(repeating: "W", count: 128))
+        stage.contentView?.layoutSubtreeIfNeeded()
+        let stack = hint.subviews.compactMap { $0 as? NSStackView }.first
+        let shortcut = stack?.arrangedSubviews.last as? NSTextField
+        check(!hint.frame.isEmpty && stage.videoContainer.bounds.contains(hint.frame) &&
+              shortcut?.stringValue.contains("⌃⌥Esc") == true &&
+              (shortcut?.frame.width ?? 0) >= (shortcut?.intrinsicContentSize.width ?? 1) - 1,
+              "A long host name leaves the exit shortcut visible")
+        if let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                                         windowNumber: stage.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1) {
+            var delivered = [NSEvent.EventType]()
+            stage.pointer = { delivered.append($0.type) }
+            stage.sendEvent(event)
+            document.mouseDown(with: event)
+            check(delivered == [.leftMouseDown] && inputs.isEmpty, "Only the active immersive window delivers the click")
+        } else { check(false, "Synthetic immersive mouse event") }
+        viewport.restoreVideo()
+        document.routing = .waitingForClick
+        let restored = viewport.visibleVideoCenter()
+        check(!viewport.immersive && document.window === window && document.zoom == 4 &&
+              abs(panned.x - restored.x) < 0.001 && abs(panned.y - restored.y) < 0.001,
+              "Exiting immersive control restores the original zoom and pan")
+        if let move = NSEvent.mouseEvent(with: .mouseMoved, location: location, modifierFlags: [], timestamp: 0,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 3, clickCount: 0, pressure: 0),
+           let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 50, wheel2: 0, wheel3: 0),
+           let scroll = NSEvent(cgEvent: wheel),
+           let down = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
+                                         windowNumber: window.windowNumber, context: nil, eventNumber: 4, clickCount: 1, pressure: 1) {
+            document.mouseMoved(with: move)
+            document.scrollWheel(with: scroll)
+            check(inputs.isEmpty, "Motion and scrolling after exit wait for a new click")
+            document.mouseDown(with: down)
+            check(inputs.count == 1 && inputs.first?.action == "down", "Clicking the video resumes ordinary control exactly once")
+        } else { check(false, "Synthetic post-exit mouse events") }
         document.inputAllowed = false; inputs.removeAll()
         if let event = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: 0,
                                          windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1) {
@@ -743,6 +946,19 @@ private final class RemoteDesktopViewport: NSView {
         check(inputs.isEmpty, "View-only input remains blocked when zoomed")
         viewport.setZoom(nil)
         check(viewport.scrollView.contentView.bounds.origin == .zero, "Returning to fit clears local panning")
+        var pixels: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, 128, 72, kCVPixelFormatType_32BGRA, nil, &pixels)
+        if let pixels {
+            let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: pixels), rotation: ._0, timeStampNs: 1)
+            check(!document.hasLiveVideo, "Connection state alone cannot enable capture")
+            document.videoSink.renderFrame(frame)
+            check(document.hasLiveVideo, "A frame counts even when lossless enhancement is disabled")
+            document.displayID = 43
+            check(!document.hasLiveVideo, "Changing displays requires a new video frame")
+            document.videoSink.renderFrame(frame)
+            document.resetVideoSession()
+            check(!document.hasLiveVideo, "Reconnecting cannot reuse the previous video frame")
+        } else { check(false, "Synthetic video frame creation") }
         print("Viewport checks: \(count), result: \(passed ? "PASS" : "FAIL")")
         return passed
     }
@@ -784,8 +1000,20 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     var onRelease: (() -> Void)?
     var onVideoSizeChange: (() -> Void)?
     var zoom: Double?
-    var displayID: UInt32?
+    var displayID: UInt32? {
+        didSet { if oldValue != displayID { requireFreshVideo() } }
+    }
+    private var videoRequiredAfter = -TimeInterval.infinity
+    func requireFreshVideo() { videoRequiredAfter = ProcessInfo.processInfo.systemUptime }
+    var hasLiveVideo: Bool {
+        let frame = videoSink.lastFrameUptime
+        return !renderer.isHiddenOrHasHiddenAncestor && !renderer.frame.isEmpty &&
+            frame > videoRequiredAfter && ProcessInfo.processInfo.systemUptime - frame < 3
+    }
     var inputAllowed = false
+    enum Routing { case ordinary, immersive, waitingForClick }
+    var routing: Routing = .ordinary
+    private var acceptsOrdinaryInput: Bool { inputAllowed && routing == .ordinary }
     private var videoSize = NSSize(width: 16, height: 9)
     private var sequence: UInt64 = 0
     private var tracking: NSTrackingArea?
@@ -836,28 +1064,13 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
         let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
-    private func flags(_ event: NSEvent) -> [String] {
-        var result: [String] = []
-        if event.modifierFlags.contains(.shift) { result.append("shift") }
-        if event.modifierFlags.contains(.control) { result.append("control") }
-        if event.modifierFlags.contains(.option) { result.append("alt") }
-        if event.modifierFlags.contains(.command) { result.append("meta") }
-        return result
-    }
-    private static let macKeyCodeToWebCode: [UInt16: String] = {
-        var table: [UInt16: String] = [:]
-        for (webCode, macCode) in KeyMap.macKeyCode where table[macCode] == nil {
-            table[macCode] = webCode
-        }
-        return table
-    }()
     private var lastMoveSentUptime: TimeInterval = 0
     private var pendingMove: RemoteInput?
     private var pendingMoveScheduled = false
 
     private func flushPendingMove() {
         pendingMoveScheduled = false
-        guard inputAllowed, window?.isKeyWindow == true, let move = pendingMove else {
+        guard acceptsOrdinaryInput, window?.isKeyWindow == true, let move = pendingMove else {
             pendingMove = nil
             return
         }
@@ -867,16 +1080,17 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     }
 
     private func pointer(_ event: NSEvent, action: String) {
-        guard inputAllowed, renderer.frame.width > 0, renderer.frame.height > 0 else { return }
+        guard inputAllowed, routing != .immersive, renderer.frame.width > 0, renderer.frame.height > 0 else { return }
         let point = convert(event.locationInWindow, from: nil)
         guard action != "down" || renderer.frame.contains(point) else { return }
-        if action == "down" { window?.makeFirstResponder(self) }
+        if action == "down" { routing = .ordinary; window?.makeFirstResponder(self) }
+        guard acceptsOrdinaryInput else { return }
         var input = RemoteInput(type: "pointer")
         input.action = action; input.displayID = displayID
         input.x = min(1, max(0, (point.x - renderer.frame.minX) / renderer.frame.width))
         input.y = min(1, max(0, (point.y - renderer.frame.minY) / renderer.frame.height))
         input.button = event.buttonNumber == 1 ? 2 : event.buttonNumber == 2 ? 1 : 0
-        sequence += 1; input.sequence = sequence; input.modifiers = flags(event)
+        sequence += 1; input.sequence = sequence; input.modifiers = ImmersiveInput.modifiers(event.modifierFlags)
         if action == "move" {
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastMoveSentUptime >= 0.008 {
@@ -909,6 +1123,7 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     override func rightMouseDragged(with event: NSEvent) { pointer(event, action: "move") }
     override func otherMouseDragged(with event: NSEvent) { pointer(event, action: "move") }
     override func scrollWheel(with event: NSEvent) {
+        guard routing != .immersive else { return }
         if event.modifierFlags.contains(.option) {
             releaseAll()
             guard let scrollView = enclosingScrollView else { return }
@@ -918,17 +1133,17 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
             clip.scroll(to: origin); scrollView.reflectScrolledClipView(clip)
             return
         }
-        guard inputAllowed else { return }
+        guard acceptsOrdinaryInput else { return }
         var input = RemoteInput(type: "scroll")
         let scale = event.hasPreciseScrollingDeltas ? 1.0 : 16.0
         input.deltaX = min(2000, max(-2000, -event.scrollingDeltaX * scale))
         input.deltaY = min(2000, max(-2000, -event.scrollingDeltaY * scale))
-        input.displayID = displayID; input.modifiers = flags(event); onInput?(input)
+        input.displayID = displayID; input.modifiers = ImmersiveInput.modifiers(event.modifierFlags); onInput?(input)
     }
     private func key(_ event: NSEvent, down: Bool) {
-        guard inputAllowed, let code = Self.macKeyCodeToWebCode[event.keyCode] else { return }
+        guard acceptsOrdinaryInput, let code = ImmersiveInput.webCodes[event.keyCode] else { return }
         var input = RemoteInput(type: "key")
-        input.action = down ? "down" : "up"; input.code = code; input.modifiers = flags(event)
+        input.action = down ? "down" : "up"; input.code = code; input.modifiers = ImmersiveInput.modifiers(event.modifierFlags)
         onInput?(input)
     }
     override func keyDown(with event: NSEvent) {
@@ -944,12 +1159,15 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
         key(event, down: event.modifierFlags.contains(mask)); modifiers = event.modifierFlags
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self, inputAllowed else { return false }
+        guard window?.firstResponder === self, acceptsOrdinaryInput else { return false }
         if event.keyCode == 12 && event.modifierFlags.contains(.command) { return false } // Cmd-Q always exits locally.
         keyDown(with: event); return true
     }
     override func resignFirstResponder() -> Bool { releaseAll(); return super.resignFirstResponder() }
-    func releaseAll() { pendingMove = nil; onRelease?(); modifiers = [] }
+    func releaseAll() {
+        pendingMove = nil; modifiers = []
+        if routing == .ordinary { onRelease?() }
+    }
 }
 
 @MainActor

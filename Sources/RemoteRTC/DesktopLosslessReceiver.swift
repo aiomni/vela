@@ -88,6 +88,11 @@ public final class DesktopIdentityRenderer: NSObject, RTCVideoRenderer {
     private let target: RTCVideoRenderer
     private let lock = NSLock()
     private var identityEnabled = false
+    private var lastFrame = -TimeInterval.infinity
+    public var lastFrameUptime: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return lastFrame
+    }
     public func setIdentityEnabled(_ enabled: Bool) { lock.lock(); identityEnabled = enabled; lock.unlock() }
     private let present: @Sendable (DesktopDecodedFrame) -> Void
     public init(target: RTCVideoRenderer, present: @escaping @Sendable (DesktopDecodedFrame) -> Void) {
@@ -95,7 +100,10 @@ public final class DesktopIdentityRenderer: NSObject, RTCVideoRenderer {
     }
     public func setSize(_ size: CGSize) { target.setSize(size) }
     public func renderFrame(_ frame: RTCVideoFrame?) {
-        lock.lock(); let enabled = identityEnabled; lock.unlock()
+        lock.lock()
+        let enabled = identityEnabled
+        lastFrame = frame == nil ? -.infinity : ProcessInfo.processInfo.systemUptime
+        lock.unlock()
         if enabled, let frame {
             present(DesktopDecodedFrame(timestamp: UInt32(bitPattern: frame.timeStamp), width: Int(frame.width), height: Int(frame.height),
                 pixels: (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer))
