@@ -125,6 +125,18 @@ func verifySettingsControls() {
 
     pet.showIfPreferred()
     precondition(pet.panel.isVisible)
+    pet.container.setControlsVisible(true)
+    pet.modeButton.mouseEntered(with: enter)
+    let initialHelp = pet.modeButton.helpText
+    pet.setKeepAwakeMode(.system)
+    precondition(pet.modeButton.helpText != initialHelp)
+    precondition(pet.modeButton.helpIsPending && !pet.modeButton.helpIsVisible)
+    pet.modeButton.mouseExited(with: leave)
+    precondition(!pet.modeButton.helpIsPending && !pet.modeButton.helpIsVisible)
+    pet.setKeepAwakeMode(.display)
+    pet.container.setControlsVisible(false)
+    print("PASS: companion help stays pending across a mode change and cancels on pointer exit")
+
     for position in PetMenuPosition.allCases {
         pet.setMenuPosition(position)
         verifyModePopoverHover(pet)

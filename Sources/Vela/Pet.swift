@@ -567,7 +567,11 @@ final class DelayedHelpButton: NSButton {
     var helpEdge: NSRectEdge = .maxY
     static let helpDelay: TimeInterval = 3
     var helpText = "" {
-        didSet { if oldValue != helpText { dismissHelp() } }
+        didSet {
+            guard oldValue != helpText else { return }
+            // A pending hover reads the latest title when its original timer fires.
+            if helpText.isEmpty || !helpIsPending { dismissHelp() }
+        }
     }
     private var tracking: NSTrackingArea?
     private var helpTimer: Timer?
