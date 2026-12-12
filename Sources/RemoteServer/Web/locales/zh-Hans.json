@@ -874,6 +874,8 @@
   "Vela {0} is available. Installing restarts Vela and disconnects remote sessions.": "Vela {0} 已可用。安装将重启 Vela 并断开远程会话。",
   "Downloading…": "正在下载…",
   "Downloading and verifying the update before restarting…": "正在下载并验证更新，完成后将重启…",
+  "Restarting…": "正在重启…",
+  "Closing Vela to install the verified update…": "正在退出 Vela，以安装已验证的更新…",
   "A newer release is available, but its signed update package is not ready yet.": "已有新版本，但其签名更新包尚未就绪。",
   "Update failed. Try again, or download the app from GitHub Releases. Install Vela in a writable Applications folder first.": "更新失败。请重试，或从 GitHub Releases 下载应用。请先将 Vela 安装到可写的应用程序文件夹。",
   "Update could not be installed": "无法安装更新",

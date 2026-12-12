@@ -4,7 +4,7 @@ import VelaLocalization
 
 @MainActor
 final class AppUpdater: NSObject {
-    enum State { case idle, checking, current, available, downloading, failed, unavailable, rateLimited }
+    enum State { case idle, checking, current, available, downloading, restarting, failed, unavailable, rateLimited }
     let button = NSButton(title: L("Check for Updates…"), target: nil, action: nil)
     let automaticSwitch = SettingsStyle.compactSwitch()
     let detail = SettingsStyle.note("")
@@ -120,8 +120,13 @@ final class AppUpdater: NSObject {
                     throw UpdateError.processFailed
                 }
                 handedOff = true
-                // Normal termination releases assertions, input, and physical display recovery.
-                NSApp.terminate(nil)
+                state = .restarting
+                refreshUI()
+                // AppKit can wait synchronously for the async shutdown reply. Request
+                // termination after this main-actor task returns so cleanup can run.
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated { NSApp.terminate(nil) }
+                }
             } catch {
                 busy = false; state = .failed; refreshUI()
             }
@@ -148,6 +153,9 @@ final class AppUpdater: NSObject {
         case .downloading:
             button.title = L("Downloading…")
             detail.stringValue = L("Downloading and verifying the update before restarting…")
+        case .restarting:
+            button.title = L("Restarting…")
+            detail.stringValue = L("Closing Vela to install the verified update…")
         case .unavailable:
             button.title = L("Check for Updates…")
             detail.stringValue = L("A newer release is available, but its signed update package is not ready yet.")
