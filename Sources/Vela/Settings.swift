@@ -72,7 +72,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         defaults = appearanceDefaults
         appearancePicker = AppearancePreferencesController(defaults: appearanceDefaults)
         self.remoteSettings = injectedRemoteSettings ?? RemoteSettingsController()
-        shortcuts = ShortcutSettingsController(hotKey: hotKey)
+        shortcuts = ShortcutSettingsController(hotKey: hotKey, defaults: appearanceDefaults)
         self.pet = pet
         self.watchSettings = watchSettings
         self.wakeDuration = wakeDuration
@@ -521,6 +521,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        shortcuts.refresh()
         refreshCleanup()
         refreshLoginItem()
         refreshInputMonitoring()

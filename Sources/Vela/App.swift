@@ -240,6 +240,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mainMenu.addItem(appItem)
         NSApp.mainMenu = mainMenu
         hotKey.onPress = { [weak self] action in self?.performShortcut(action) }
+        settings.shortcuts.hotCorners.onTrigger = { [weak self] action in
+            guard let self, !terminationPending, !settings.shortcuts.isRecording, NSApp.modalWindow == nil,
+                  companionBlackoutTask == nil, remoteRuntime?.service.displayPrivacyInProgress != true else { return }
+            let session = DesktopSessionSnapshot.current()
+            guard session.available, session.onConsole, session.loginDone, !session.locked else { return }
+            performShortcut(action)
+        }
         physicalInput.onPhysicalInput = { [weak self] in
             guard let self, self.power.isEnabled else { return }
             if self.idleTimer.recordPhysicalInput(at: ProcessInfo.processInfo.systemUptime) {
@@ -264,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.pet.setSleeping(true)
         }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification) { [weak self] in
+            self?.settings.shortcuts.hotCorners.resetPointer()
             self?.pet.setSleeping(false)
             self?.runWatchTick()
         }
@@ -272,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.pet.setSleeping(true)
         }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification) { [weak self] in
+            self?.settings.shortcuts.hotCorners.resetPointer()
             self?.pet.setSleeping(false)
             self?.refreshWakeCountdown()
             self?.runWatchTick()
@@ -286,9 +295,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         powerSourceObserver = PowerSourceChangeObserver { [weak self] in self?.runWatchTick() }
         observe(.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
+            self?.settings.shortcuts.hotCorners.resetPointer()
             self?.pet.fitOnScreen(); self?.pet.savePosition()
         }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.activeSpaceDidChangeNotification) { [weak self] in
+            self?.settings.shortcuts.hotCorners.resetPointer()
             self?.pet.container.dismissForContextChange()
         }
         // No startup assertion and no restoration of an enabled session after relaunch.
@@ -810,6 +821,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func resetSettings() throws {
         try settings.remoteSettings.reset()
         try hotKey.reset()
+        settings.shortcuts.hotCorners.reset()
         power.disable()
         stopWakeCountdown()
         applyDutyEffects(duty.select(.off, mode: .display, observation: watchObservation()))
@@ -910,6 +922,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         watchTimer = nil
         updater?.stop()
         settings?.shortcuts.finishRecording()
+        settings?.shortcuts.hotCorners.onTrigger = nil
         hotKey.stop()
         lidClient.disconnect()
         power.disable()

@@ -100,6 +100,7 @@ func verifySettingsControls() {
     }
     print("PASS: privacy wake idle limits respect local activity, power source, and Never")
     verifyShortcutRows(defaults: defaults)
+    verifyHotCorners(defaults: defaults)
     let pet = try! PetController(defaults: defaults)
     defer { pet.hide(); defaults.removePersistentDomain(forName: suite) }
     pet.resize(to: 24)
@@ -306,6 +307,70 @@ private func verifyModePopoverHover(_ pet: PetController) {
 }
 
 @MainActor
+private func verifyHotCorners(defaults: UserDefaults) {
+    let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let left = CGRect(x: -1920, y: -200, width: 1920, height: 1080)
+    for frames in [[primary, left], [left, primary]] {
+        for frame in frames {
+            for (corner, point) in [(ScreenCorner.topLeft, CGPoint(x: frame.minX, y: frame.maxY - 1)),
+                                    (.topRight, CGPoint(x: frame.maxX - 1, y: frame.maxY - 1)),
+                                    (.bottomLeft, frame.origin),
+                                    (.bottomRight, CGPoint(x: frame.maxX - 1, y: frame.minY))] {
+                let hit = CornerHit.at(point, screens: frames)
+                precondition(hit == CornerHit(screen: frame, corner: corner))
+                var dwell = CornerDwell()
+                precondition(!dwell.triggered(at: hit, now: 0, allowed: true))
+                precondition(!dwell.triggered(at: hit, now: 0.6, allowed: true))
+                for i in 1...3 {
+                    let start = Double(i) * 2
+                    precondition(!dwell.triggered(at: nil, now: start, allowed: true))
+                    precondition(!dwell.triggered(at: hit, now: start + 0.1, allowed: true))
+                    precondition(!dwell.triggered(at: hit, now: start + 0.5, allowed: true))
+                    precondition(dwell.triggered(at: hit, now: start + 0.7, allowed: true))
+                    precondition(!dwell.triggered(at: hit, now: start + 0.8, allowed: true))
+                }
+                precondition(!dwell.triggered(at: nil, now: 7, allowed: true))
+                precondition(!dwell.triggered(at: hit, now: 7.2, allowed: false))
+                precondition(!dwell.triggered(at: hit, now: 7.9, allowed: true))
+            }
+        }
+        precondition(CornerHit.at(CGPoint(x: 200, y: 899), screens: frames) == nil)
+        precondition(CornerHit.at(CGPoint(x: 1440, y: 900), screens: frames)?.corner == .topRight)
+    }
+    let settings = ShortcutSettingsController(hotKey: HotKey(defaults: defaults), defaults: defaults)
+    for corner in ScreenCorner.allCases {
+        let button = settings.cornerButtons[corner]!
+        precondition(settings.hotCorners.action(for: corner) == nil)
+        for (index, action) in ShortcutAction.allCases.enumerated() {
+            button.selectItem(at: index + 1)
+            _ = button.sendAction(button.action, to: button.target)
+            precondition(HotCorners(defaults: defaults).action(for: corner) == action)
+        }
+        button.selectItem(at: 0)
+        _ = button.sendAction(button.action, to: button.target)
+        precondition(HotCorners(defaults: defaults).action(for: corner) == nil)
+    }
+    let corners = settings.hotCorners
+    for action in ShortcutAction.allCases {
+        var fired: [ShortcutAction] = []
+        corners.set(action, for: .topLeft)
+        corners.onTrigger = { fired.append($0) }
+        for (i, occupied) in [true, false].enumerated() {
+            let start = Double(i)
+            corners.sample(point: CGPoint(x: 300, y: 300), screens: [primary], now: start, dragging: false, reserved: { _ in occupied })
+            for offset in [0.1, 0.7, 0.9] {
+                corners.sample(point: CGPoint(x: 0, y: 899), screens: [primary], now: start + offset, dragging: false, reserved: { _ in occupied })
+            }
+            precondition(fired == (occupied ? [] : [action]))
+        }
+        corners.onTrigger = nil
+    }
+    corners.reset()
+    precondition(defaults.object(forKey: HotCorners.preferenceKey) == nil)
+    print("PASS: four hot corners support saved actions, separate displays, dwell, re-entry, and drag suppression")
+}
+
+@MainActor
 private func verifyShortcutRows(defaults: UserDefaults) {
     let actions = ShortcutAction.allCases
     defer { defaults.removeObject(forKey: HotKey.preferenceKey) }
@@ -315,7 +380,7 @@ private func verifyShortcutRows(defaults: UserDefaults) {
             saved[action.rawValue] = Shortcut(keyCode: UInt32(index), modifiers: Shortcut.initial.modifiers, keyLabel: "Key \(index)")
         }
         defaults.set(try! JSONEncoder().encode(saved), forKey: HotKey.preferenceKey)
-        let settings = ShortcutSettingsController(hotKey: HotKey(defaults: defaults))
+        let settings = ShortcutSettingsController(hotKey: HotKey(defaults: defaults), defaults: defaults)
         for action in actions {
             let record = settings.recordButtons[action]!
             let clear = settings.clearButtons[action]!

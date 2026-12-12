@@ -37,6 +37,10 @@ public final class RemoteHostService {
     private var companionDisplayRecovery: Task<Void, Never>?
     private var closeRemoteDisplayAfterCompanionBlackout = false
     public var companionBlackoutActive: Bool { !companionDisplays.isEmpty }
+    public var displayPrivacyInProgress: Bool {
+        blackout.isActive || companionBlackoutActive || companionBlackoutStarting || companionDisplayRecovery != nil || privateOwner != nil
+    }
+
     private var canSelectDisplay: Bool {
         companionBlackoutActive ? blackout.isIsolated : !blackout.isActive && !companionBlackoutStarting
     }

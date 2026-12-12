@@ -64,6 +64,8 @@ Choose a mode from the toolbar or **Keep-awake mode** in the menu bar:
 
 Set the duration and optional inactivity countdown in **Settings → Awake**. The default shortcut is **⌃⌥⌘K**; change it or assign more actions in **Settings → Shortcuts**. Manual keep-awake does not resume after relaunch.
 
+In **Settings → Shortcuts → Hot corners**, assign a Vela action to any unused screen corner. The four assignments apply to every display and default to None. Hold the pointer in the corner for half a second to activate it, then leave and re-enter to trigger it again. Dragging skips the action. Corners assigned in macOS System Settings are reserved.
+
 For coding tasks, turn on **Agent watch** and choose agents in **Settings → Watch**. Vela keeps the Mac awake during detected work and the idle grace period. For tasks that spend long periods waiting, choose process-presence detection. Only agents running locally as your user are detected. Clicking Power switches to manual keep-awake.
 
 ## Connect from another device

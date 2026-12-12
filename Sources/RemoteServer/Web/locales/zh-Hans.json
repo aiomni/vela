@@ -1,4 +1,11 @@
 {
+  "Hot corners": "触发角",
+  "Top left": "左上角",
+  "Top right": "右上角",
+  "Bottom left": "左下角",
+  "Bottom right": "右下角",
+  "Pause in a corner for half a second to trigger its action on any display. Corners assigned in macOS are reserved.": "在任一显示器的角落停留半秒即可触发操作。macOS 已分配的角落由系统使用。",
+  "This corner is assigned in macOS System Settings.": "此角落已在 macOS 系统设置中分配。",
   "Companion menu position": "桌宠菜单位置",
   "Below": "下方",
   "Left": "左侧",
