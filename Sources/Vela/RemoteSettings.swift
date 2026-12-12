@@ -25,7 +25,11 @@ final class RemoteSettingsController: NSObject {
     private var relayResult: String?
     private let cloudStatus = SettingsStyle.note("")
     private let statusLabel = NSTextField(wrappingLabelWithString: L("Remote control is off"))
-    private let addressLabel = NSTextField(wrappingLabelWithString: L("Enable to show connection addresses"))
+    let addressPicker = NSPopUpButton()
+    let copyButton = NSButton(title: L("Copy address"), target: nil, action: nil)
+    let browserButton = NSButton(title: L("Connect in browser"), target: nil, action: nil)
+    private var copiedUntil = Date.distantPast
+    private let recordingLabel = NSTextField(wrappingLabelWithString: "")
     private let permissionLabel = NSTextField(wrappingLabelWithString: "")
     private let certificateLabel = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -66,22 +70,27 @@ final class RemoteSettingsController: NSObject {
         for popup in [authenticationButton, listenModeButton, privacyButton] {
             popup.isBordered = false; popup.alignment = .right; popup.cell?.alignment = .right
         }
-        for label in [statusLabel, addressLabel, permissionLabel, certificateLabel, errorLabel, accountLabel] {
+        for label in [statusLabel, recordingLabel, permissionLabel, certificateLabel, errorLabel, accountLabel] {
             label.font = .systemFont(ofSize: 11); label.textColor = .secondaryLabelColor
             label.isSelectable = true
         }
         statusLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        addressLabel.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        addressPicker.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        addressPicker.setAccessibilityLabel(L("Connection address"))
+        addressPicker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addressPicker.target = self; addressPicker.action = #selector(addressChanged)
         certificateLabel.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
         errorLabel.textColor = .systemOrange
         permissionButton.target = self; permissionButton.action = #selector(requestPermissions)
         permissionButton.setAccessibilityLabel(L("Open remote control permission settings"))
         disconnectButton.target = self; disconnectButton.action = #selector(disconnect)
         disconnectButton.toolTip = L("Also revokes remembered browser access.")
-        let copy = NSButton(title: L("Copy address"), target: self, action: #selector(copyAddress))
-        let browser = NSButton(title: L("Connect in browser"), target: self, action: #selector(openBrowser))
+        copyButton.target = self; copyButton.action = #selector(copyAddress)
+        browserButton.target = self; browserButton.action = #selector(openBrowser)
+        let recording = NSButton(title: L("Open settings…"), target: self, action: #selector(requestRecording))
+        recording.setAccessibilityLabel(L("Open Screen Recording settings"))
         let viewer = NSButton(title: L("Open Vela Connect…"), target: self, action: #selector(openViewer))
-        let connections = NSStackView(views: [copy, browser, NSView()]); connections.spacing = 8
+        let connections = NSStackView(views: [copyButton, browserButton, NSView()]); connections.spacing = 8
         let trust = NSButton(title: L("View / trust local certificate…"), target: self, action: #selector(openCertificate))
         let export = NSButton(title: L("Export public certificate…"), target: self, action: #selector(exportCertificate))
         cloudButton.target = self; cloudButton.action = #selector(configureCloud)
@@ -90,8 +99,15 @@ final class RemoteSettingsController: NSObject {
         SettingsStyle.addSections([
             SettingsStyle.heading(L("Connection")),
             SettingsStyle.group([SettingsStyle.row(L("Remote control"), enabledButton),
-                                 SettingsStyle.block([statusLabel, addressLabel, connections]),
-                                 SettingsStyle.row(L("Native controller"), viewer)]),
+                                 SettingsStyle.block([statusLabel, addressPicker, connections]),
+                                 SettingsStyle.row(L("Native controller"), viewer),
+                                 SettingsStyle.row(L("Sessions"), disconnectButton)]),
+            SettingsStyle.heading(L("Permissions")),
+            SettingsStyle.group([SettingsStyle.row(L("Screen Recording"), recording,
+                                    detail: recordingLabel, symbol: "rectangle.dashed.badge.record"),
+                                 SettingsStyle.row(SettingsPrivacy.controlTitle, permissionButton,
+                                    detail: permissionLabel, symbol: "keyboard")]),
+            SettingsStyle.heading(L("Access and network")),
             SettingsStyle.group([SettingsStyle.row(L("Authentication"), authenticationButton),
                                  SettingsStyle.block([accountLabel]),
                                  SettingsStyle.row(L("Access password"), passwordButton)]),
@@ -104,11 +120,6 @@ final class RemoteSettingsController: NSObject {
             SettingsStyle.group([SettingsStyle.row(L("Cloud signaling"), cloudButton),
                                  SettingsStyle.row(L("Vela Connect pairing"), pairButton), SettingsStyle.row(L("Relay"), relayButton),
                                  SettingsStyle.block([cloudStatus])]),
-            SettingsStyle.heading(L("Permissions")),
-            SettingsStyle.group([SettingsStyle.row(SettingsPrivacy.controlTitle, permissionButton,
-                                    detail: permissionLabel),
-                                 SettingsStyle.row(L("Sessions"), disconnectButton)]),
-            SettingsStyle.note(L("Allows remote keyboard and mouse control. Screen Recording is also required to share the desktop.")),
             SettingsStyle.heading(L("Certificates")),
             SettingsStyle.group([SettingsStyle.block([certificateLabel]),
                                  SettingsStyle.row(L("Certificate"), trust),
@@ -186,6 +197,8 @@ final class RemoteSettingsController: NSObject {
         if service?.cloudOnline != true { relayResult = nil }
         cloudStatus.stringValue = service?.cloudOnline == true ? L("Cloud service online") :
             (service?.cloudEnabled == true ? L("Cloud host is offline.") : L("Internet access is off."))
+        permissionLabel.stringValue = CGPreflightPostEventAccess() ? L("Granted") : L("Not granted")
+        recordingLabel.stringValue = CGPreflightScreenCaptureAccess() ? L("Granted") : L("Not granted")
         guard !busy else { return }
         if checkingRelay { cloudStatus.stringValue = L("Checking TURN relay…") }
         else if let relayResult, service?.cloudOnline == true { cloudStatus.stringValue = L("{0} · {1}", L("Cloud service online"), L(relayResult)) }
@@ -222,22 +235,19 @@ final class RemoteSettingsController: NSObject {
             default:
                 privacyLabel.stringValue = L("Unlock the host Mac and keep its physical display awake until the private display is prepared.")
             }
-            if config.enabled {
-                statusLabel.stringValue = status.map { L($0.message) } ?? L("Waiting for the Vela remote service…")
-                addressLabel.stringValue = status?.addresses.joined(separator: "\n") ?? L("Addresses appear after the service starts")
-            } else {
-                statusLabel.stringValue = L("Remote control is off")
-                addressLabel.stringValue = L("Enable to show connection addresses")
-            }
-            permissionLabel.stringValue = L("Input control: {0}\nScreen Recording: {1}",
-                CGPreflightPostEventAccess() ? L("Granted") : L("Not granted"),
-                CGPreflightScreenCaptureAccess() ? L("Granted") : L("Not granted"))
+            statusLabel.stringValue = config.enabled
+                ? (status.map { L($0.message) } ?? L("Waiting for the Vela remote service…"))
+                : L("Remote control is off")
+            updateAddresses(config.enabled ? status?.addresses ?? [] : [], enabled: config.enabled)
             if let fingerprint = status?.fingerprint {
                 certificateLabel.stringValue = L("Certificate SHA-256:\n{0}", "\(fingerprint)")
             } else { certificateLabel.stringValue = L("The TLS certificate is generated when the service starts.") }
             disconnectButton.isEnabled = config.enabled
             if lastEnabled != config.enabled { lastEnabled = config.enabled }
-        } catch { errorLabel.stringValue = L(error.localizedDescription) }
+        } catch {
+            updateAddresses([], enabled: false)
+            statusLabel.stringValue = L(error.localizedDescription)
+        }
     }
     private func ensureHost() throws {
         guard service != nil else { throw RemoteError.message(L("The remote service is not running. Quit and reopen Vela.")) }
@@ -332,8 +342,12 @@ final class RemoteSettingsController: NSObject {
             } catch { errorLabel.stringValue = L(error.localizedDescription) }
         }
     }
+    @objc private func requestRecording() {
+        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+        SettingsPrivacy.open("Privacy_ScreenCapture")
+    }
     @objc private func requestPermissions() {
-        service?.requestPermissions()
+        if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
         SettingsPrivacy.open("Privacy_Accessibility")
         errorLabel.stringValue = L("Grant Vela screen and remote control access in System Settings → Privacy & Security. Quit and reopen Vela if macOS requests it.")
     }
@@ -341,12 +355,54 @@ final class RemoteSettingsController: NSObject {
         do { var config = try files.load(); config.disconnectGeneration += 1; try files.save(config) }
         catch { errorLabel.stringValue = L(error.localizedDescription) }
     }
+    private var selectedAddress: String? { addressPicker.selectedItem?.representedObject as? String }
+
+    private func updateAddresses(_ addresses: [String], enabled: Bool) {
+        let previous = selectedAddress
+        if addresses.isEmpty {
+            let placeholder = enabled ? L("Addresses appear after the service starts") : L("Enable to show connection addresses")
+            if previous != nil || addressPicker.title != placeholder {
+                addressPicker.removeAllItems()
+                addressPicker.addItem(withTitle: placeholder)
+            }
+        } else if addressPicker.itemArray.compactMap({ $0.representedObject as? String }) != addresses {
+            addressPicker.removeAllItems()
+            for address in addresses {
+                addressPicker.addItem(withTitle: address)
+                addressPicker.lastItem?.representedObject = address
+            }
+            addressPicker.selectItem(at: previous.flatMap { addresses.firstIndex(of: $0) } ?? 0)
+        }
+        addressPicker.isEnabled = !addresses.isEmpty
+        copyButton.isEnabled = selectedAddress != nil
+        browserButton.isEnabled = selectedAddress != nil
+        if previous != selectedAddress { addressChanged() }
+        copyButton.title = Date() < copiedUntil ? L("Copied") : L("Copy address")
+    }
+
+    @objc private func addressChanged() {
+        copiedUntil = .distantPast
+        copyButton.title = L("Copy address")
+        addressPicker.toolTip = selectedAddress
+    }
+
+    // An interface can disappear between a poll and a click. Never substitute another address.
+    func currentAddress() -> String? {
+        guard let address = selectedAddress, !busy else { return nil }
+        refresh()
+        return selectedAddress == address ? address : nil
+    }
+
     @objc private func copyAddress() {
-        guard let address = files.status()?.addresses.first else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address, forType: .string)
+        guard let address = currentAddress() else { return }
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(address, forType: .string) {
+            copiedUntil = Date().addingTimeInterval(1.5)
+            copyButton.title = L("Copied")
+        }
     }
     @objc private func openBrowser() {
-        guard let address = files.status()?.addresses.first, let url = URL(string: address) else { return }
+        guard let address = currentAddress(), let url = URL(string: address), url.scheme == "https" else { return }
         NSWorkspace.shared.open(url)
     }
     @objc private func openViewer() {

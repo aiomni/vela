@@ -14,6 +14,7 @@ const touchModeKey='vela.touchMode';
 try{const saved=localStorage.getItem(touchModeKey);if(['trackpad','direct'].includes(saved))$('touch-mode').value=saved;}catch{}
 let streamInfo=null,videoCodec='H264',streamDiagnostics={},feedbackBusy=false,losslessChannel=null,frameSyncSupported=false,frameCallback=null,identityWorker=null,encodedMetadataSupported=false,disableEncodedTransform=false;
 let forceH264=false,hevcAttempted=false,hevcVerifiedLocally=false,lastVideoProgress=0,lastDecodedFrames=-1;
+let hasControlled=false;
 let gestureZoom=1,gestureWidth=0,touchFrame=null;
 const losslessPreferenceKey='vela.losslessTextEnhancement';
 try{const saved=localStorage.getItem(losslessPreferenceKey);if(saved==='on'||saved==='off')$('lossless-text').checked=saved==='on';}catch{}
@@ -77,9 +78,23 @@ function canInput(){return connected&&inputAllowed&&!viewOnly&&!displayChanging&
 function updateControlState(){
   const ready=canInput();
   const lockStatus=sessionInfo?.automaticPrivacy?t("Private lock screen · Password entry available"):t("System locked · Password entry available");
-  $('control-state').textContent=!connected?t("Connecting…"):sessionInfo?.requiresAccountVerification?t("Current user session unavailable"):sessionInfo?.recovering?t("Restoring video…"):!inputAllowed?t("View only · Access not granted"):viewOnly?t("View only"):ready?(dragging?t("Dragging · Click to release"):sessionInfo?.state==='locked'?lockStatus:sessionInfo?.state==='blackout'?t("Virtual display only · Control ready"):t("Control ready · Keyboard and mouse available")):t("Connecting control channel…");
+  let state;
+  if(!connected)state=t("Connecting…");
+  else if(sessionInfo?.requiresAccountVerification)state=t("Current user session unavailable");
+  else if(sessionInfo?.recovering)state=t("Restoring video…");
+  else if(!inputAllowed)state=t("View only · Access not granted");
+  else if(viewOnly)state=t("View only");
+  else if(displayChanging)state=t("Switching display…");
+  else if(control?.readyState!=='open')state=t("Connecting control channel…");
+  else if(activePanel==='display-panel')state=t("Input paused · Display overview");
+  else if(dragging)state=t("Dragging · Click to release");
+  else if(sessionInfo?.state==='locked')state=lockStatus;
+  else if(sessionInfo?.state==='blackout')state=t("Virtual display only · Control ready");
+  else state=t("Control ready · Keyboard and mouse available");
+  $('control-state').textContent=state;
+  $('control-state').title=state;
   document.querySelectorAll('[data-remote-input]').forEach(button=>button.disabled=!ready);
-  $('input-hint').hidden=!ready||!!activePanel;
+  $('input-hint').hidden=hasControlled||!ready||!!activePanel;
   const locked=sessionInfo?.state==='locked';
   $('text').hidden=locked;$('lock-text').hidden=!locked;
   $('text-submit').textContent=locked?t("Send to password field ↗"):t("Send text ↗");
@@ -289,7 +304,9 @@ function send(input,moving=false){
   if(!canInput())return false;const channel=moving?pointer:control;
   if(channel?.readyState!=='open')return false;
   if(channel.bufferedAmount>65536){if(!moving)scheduleReconnect(t("Control channel congested. Recovering…"));return false;}
-  channel.send(JSON.stringify(input));return true;
+  channel.send(JSON.stringify(input));
+  if(!hasControlled&&!moving){hasControlled=true;$('input-hint').hidden=true;}
+  return true;
 }
 function updateModifierButtons(){
   document.querySelectorAll('.modifier').forEach(button=>{const selected=heldModifiers.has(button.dataset.key);button.classList.toggle('selected',selected);button.setAttribute('aria-pressed',String(selected));});
@@ -314,10 +331,11 @@ function closePeer(){
 function layoutVideo(anchor=null){
   const screen=$('screen'),old=$('surface').getBoundingClientRect(),view=screen.getBoundingClientRect();
   const center=Core.point(old,view.left+screen.clientWidth/2,view.top+screen.clientHeight/2,true)||{x:.5,y:.5};
-  const size=Core.surfaceSize($('video').videoWidth,$('video').videoHeight,$('screen').clientWidth,$('screen').clientHeight,$('zoom').value==='gesture'?'fit':$('zoom').value,window.devicePixelRatio);
+  const size=Core.surfaceSize($('video').videoWidth,$('video').videoHeight,$('screen').offsetWidth,$('screen').offsetHeight,$('zoom').value==='gesture'?'fit':$('zoom').value,window.devicePixelRatio);
   if($('zoom').value==='gesture'&&gestureWidth>0){const aspect=size.height/size.width;size.width=gestureWidth;size.height=gestureWidth*aspect;}
   $('surface').style.width=`${size.width}px`;$('surface').style.height=`${size.height}px`;
-  $('surface').style.marginTop=`${Math.max(0,($('screen').clientHeight-size.height)/2)}px`;
+  $('surface').style.marginTop=`${Math.max(0,(screen.offsetHeight-size.height)/2)}px`;
+  updateQuickZoom(size.width);
   const updated=$('surface').getBoundingClientRect();
   screen.scrollLeft+=updated.left+(anchor?.source?.x??center.x)*size.width-(anchor?.client?.x??view.left+screen.clientWidth/2);
   screen.scrollTop+=updated.top+(anchor?.source?.y??center.y)*size.height-(anchor?.client?.y??view.top+screen.clientHeight/2);
@@ -329,13 +347,46 @@ new ResizeObserver(()=>{
 }).observe($('mouse-panel'));
 $('video').addEventListener('resize',()=>{losslessReceiver.reset();layoutVideo();scheduleMouseLayout();});$('video').addEventListener('loadedmetadata',()=>{layoutVideo();scheduleMouseLayout();});
 $('zoom').addEventListener('change',()=>{release();layoutVideo();sendStreamFeedback(connectionEpoch);});
+// Fit uses the viewport without scrollbars. Scrollbars would otherwise change the scale between zoom steps.
+const maxFitZoom=8;
+function fitWidth(){
+  return Core.surfaceSize($('video').videoWidth,$('video').videoHeight,$('screen').offsetWidth,$('screen').offsetHeight,'fit').width;
+}
+function updateQuickZoom(width){
+  const fit=fitWidth(),available=!!$('video').videoWidth&&fit>0;
+  const ratio=available?width/fit:1;
+  if(available&&$('zoom').value==='gesture'){
+    $('zoom').selectedOptions[0].textContent=t("{0}× · Relative to fit",ratio.toFixed(1));
+  }
+  $('zoom-out').disabled=!available||ratio<=1.001;
+  $('zoom-in').disabled=!available||ratio>=maxFitZoom-.001;
+  $('zoom-fit').disabled=!available;
+  $('zoom-fit').textContent=$('zoom').value==='fit'?t("Fit"):Number(ratio.toFixed(1))+'×';
+}
+function quickZoom(direction){
+  const fit=fitWidth();
+  if(!fit||!$('video').videoWidth)return;
+  const ratio=$('surface').getBoundingClientRect().width/fit;
+  const next=direction===0?1:Math.max(1,Math.min(maxFitZoom,ratio*1.5**direction));
+  release();
+  setGestureZoom(next);
+  sendStreamFeedback(connectionEpoch);
+}
+$('zoom-in').addEventListener('click',()=>quickZoom(1));
+$('zoom-out').addEventListener('click',()=>quickZoom(-1));
+$('zoom-fit').addEventListener('click',()=>quickZoom(0));
 function setGestureZoom(value,anchor){
+  gestureWidth=fitWidth()*value;
   gestureZoom=value;
-  gestureWidth=Core.surfaceSize($('video').videoWidth,$('video').videoHeight,$('screen').clientWidth,$('screen').clientHeight,'fit',window.devicePixelRatio).width*value;
+  if(Math.abs(value-1)<=.001){
+    $('zoom').value='fit';
+    $('zoom').querySelector('option[value="gesture"]')?.remove();
+    layoutVideo(anchor);
+    return;
+  }
   let option=$('zoom').querySelector('option[value="gesture"]');
   if(!option){option=document.createElement('option');option.value='gesture';$('zoom').append(option);}
-  option.textContent=t("{0}× · Pinch zoom",gestureZoom.toFixed(1));
-  $('zoom').value=Math.abs(gestureZoom-1)<=.001?'fit':'gesture';
+  $('zoom').value='gesture';
   layoutVideo(anchor);
 }
 function centerView(){$('screen').scrollLeft=($('screen').scrollWidth-$('screen').clientWidth)/2;$('screen').scrollTop=($('screen').scrollHeight-$('screen').clientHeight)/2;}
@@ -538,6 +589,7 @@ function scheduleReconnect(reason){
   retryTimer=setTimeout(()=>{retryTimer=null;if(connecting){scheduleReconnect(reason);return;}retryCount++;startPeer();},Math.min(10000,1500*2**retryCount));
 }
 async function logout(notify=true){
+  hasControlled=false;
   deliberateClose=true;++connectionEpoch;connecting=false;clearTimeout(retryTimer);retryTimer=null;release();
   const oldToken=token;token=null;closePeer();closePanels(false);
   if(notify&&oldToken){try{await fetch('/api/logout',{method:'POST',headers:{Authorization:`Bearer ${oldToken}`,'Content-Type':'application/json'},body:'{}',credentials:'omit',signal:AbortSignal.timeout(3000)});}catch{}}
@@ -671,10 +723,10 @@ $('touch-mode').addEventListener('change',()=>{release();try{localStorage.setIte
 document.querySelectorAll('[data-touch-mode]').forEach(button=>button.addEventListener('click',()=>{$('touch-mode').value=button.dataset.touchMode;$('touch-mode').dispatchEvent(new Event('change'));}));
 function startTouchPair(){
   const pair=Core.touchPair(touches),rect=$('surface').getBoundingClientRect();
-  const fit=Core.surfaceSize($('video').videoWidth,$('video').videoHeight,$('screen').clientWidth,$('screen').clientHeight,'fit',window.devicePixelRatio);
-  if(!pair||!$('video').videoWidth||!fit.width)return null;
-  const ratio=rect.width/fit.width;
-  return {origin:pair,width:rect.width,fitWidth:fit.width,local:ratio>1.02,source:Core.point(rect,pair.x,pair.y,true)};
+  const fit=fitWidth();
+  if(!pair||!$('video').videoWidth||!fit)return null;
+  const ratio=rect.width/fit;
+  return {origin:pair,width:rect.width,fitWidth:fit,local:ratio>1.02,source:Core.point(rect,pair.x,pair.y,true)};
 }
 function updateTouchPair(gesture){
   if(touchGesture!==gesture||gesture.finished||gesture.peak!==2||touches.size!==2)return;
@@ -695,9 +747,9 @@ function updateTouchPair(gesture){
   if(view.origin.distance<20){gesture.pair=startTouchPair();return;}
   if(Math.abs(pair.distance-view.origin.distance)>Math.max(10,view.origin.distance*.08))view.local=true;
   if(view.local){
-    const width=Math.max(Math.min(view.fitWidth,view.width),Math.min(Math.max(8*view.fitWidth,view.width),view.width*pair.distance/view.origin.distance));
-    const fit=Core.surfaceSize($('video').videoWidth,$('video').videoHeight,$('screen').clientWidth,$('screen').clientHeight,'fit',window.devicePixelRatio);
-    setGestureZoom(width/fit.width,{source:view.source,client:pair});
+    const width=Math.max(Math.min(view.fitWidth,view.width),Math.min(Math.max(maxFitZoom*view.fitWidth,view.width),view.width*pair.distance/view.origin.distance));
+    const fit=fitWidth();
+    setGestureZoom(width/fit,{source:view.source,client:pair});
     if(!gesture.viewUpdated){gesture.viewUpdated=true;sendStreamFeedback(connectionEpoch);}
   }else if(performance.now()>=gesture.scrollAfter&&canInput()){
     send({type:'scroll',deltaX:0,deltaY:Math.max(-2000,Math.min(2000,(gesture.lastY-pair.y)*2)),displayID:Number($('display').value),modifiers:modifiers()});
@@ -818,6 +870,7 @@ trackpadArea.addEventListener('lostpointercapture',event=>{if(touches.has(event.
 trackpadArea.addEventListener('contextmenu',event=>event.preventDefault());
 trackpadArea.addEventListener('keydown',event=>{if(event.code==='Space'&&canInput()){event.preventDefault();if(!event.repeat)clickAt(0);}});
 $('screen').addEventListener('pointerdown',event=>{
+  if(activePanel==='display-panel'){event.preventDefault();closePanels();return;}
   if(event.pointerType==='touch'){
     if(!connected||sessionInfo?.recovering||sessionInfo?.requiresAccountVerification||sessionInfo?.state==='unavailable')return;
     event.preventDefault();if(activePanel&&!$('desktop').matches('.mouse-docked, .keyboard-docked')){release();closePanels(false,true);}$('screen').focus({preventScroll:true});$('screen').setPointerCapture(event.pointerId);touchStart(event);return;

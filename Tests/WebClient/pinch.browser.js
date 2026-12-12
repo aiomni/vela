@@ -67,7 +67,7 @@ window.runPinchChecks=async()=>{
   screen.style.width='';await wait(40);
   await choose('fit');let c=point();__inputs.length=0;start(c);await spread(c);end(c);
   const ratio=gestureZoom;await VelaI18n.setLanguage('zh-Hans');
-  assert($('zoom').value==='gesture'&&gestureZoom===ratio&&$('zoom').selectedOptions[0].textContent===t('{0}× · Pinch zoom',ratio.toFixed(1)),'language switching preserves continuous zoom and its translated value');
+  assert($('zoom').value==='gesture'&&gestureZoom===ratio&&$('zoom').selectedOptions[0].textContent===t('{0}× · Relative to fit',ratio.toFixed(1)),'language switching preserves continuous zoom and its translated value');
   $('view-only').click();__inputs.length=0;const width=surface.clientWidth;
   c=point();start(c);await spread(c);end(c);
   assert(surface.clientWidth>width*1.9&&!canInput()&&!remote().length,'view-only permits local pinch without granting remote input');

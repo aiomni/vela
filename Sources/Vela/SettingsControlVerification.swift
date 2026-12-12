@@ -1,4 +1,5 @@
 import AppKit
+import RemoteCore
 import VelaLocalization
 
 @MainActor
@@ -11,6 +12,7 @@ private final class SwitchActionProbe: NSObject {
 /// Isolated UI checks: no visible windows, hotkeys, power assertions, or remote services.
 @MainActor
 func verifySettingsControls() {
+    try! verifyRemoteAddresses()
     let toggle = SettingsStyle.compactSwitch()
     let regular = NSSwitch()
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
@@ -611,4 +613,36 @@ private func verifyEdgeDocking() {
     precondition(pet.edgeSnapEnabled && !pet.isDocked && pet.dockCollapseProgress == 0 &&
                  settings.edgeSnapSwitch.state == .on)
     print("PASS: screen-edge companion docking, clipped peek hit-testing, hover pop-out, persistence, and reset")
+}
+
+@MainActor
+private func verifyRemoteAddresses() throws {
+    let files = RemoteFiles(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    defer { try? FileManager.default.removeItem(at: files.directory) }
+    let controller = RemoteSettingsController(files: files)
+    precondition(!controller.copyButton.isEnabled && !controller.browserButton.isEnabled)
+    var config = RemoteConfiguration()
+    config.password = try PasswordVerifier(password: UUID().uuidString)
+    config.enabled = true
+    try files.save(config)
+    var status = RemoteHostStatus()
+    status.state = "listening"
+    let first = "https://192.0.2.1:8443", second = "https://[2001:db8::1]:8443"
+    status.addresses = [first, second]
+    try files.writeStatus(status)
+    controller.refresh()
+    controller.addressPicker.selectItem(at: 1)
+    precondition(controller.currentAddress() == second)
+    status.addresses.reverse()
+    try files.writeStatus(status)
+    precondition(controller.currentAddress() == second && controller.addressPicker.indexOfSelectedItem == 0)
+    status.addresses = [first]
+    try files.writeStatus(status)
+    precondition(controller.currentAddress() == nil)
+    precondition(controller.currentAddress() == first)
+    config.enabled = false
+    try files.save(config)
+    precondition(controller.currentAddress() == nil)
+    precondition(!controller.copyButton.isEnabled && !controller.browserButton.isEnabled)
+    print("PASS: remote address selection, reordering, removal and disabled host")
 }

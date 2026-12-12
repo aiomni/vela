@@ -72,7 +72,7 @@ For coding tasks, turn on **Agent watch** and choose agents in **Settings → Wa
 
 1. On the host Mac, open **Settings → Remote**, choose authentication, and enable remote access. A custom password needs at least 10 characters.
 2. Grant **Screen Recording** and remote input access: **Device Control and Data Access** on macOS 27+, or **Accessibility** on macOS 26. Grant Local Network access if requested.
-3. On another Mac, install Vela and open **Vela Connect** from **Settings → Remote**, or use a WebRTC browser on your controller device. Enter the host address shown in Settings. Compare the certificate fingerprint before trusting it; browser users should follow the [certificate setup](docs/advanced.md#connect-remotely) first.
+3. On another Mac, install Vela and open **Vela Connect** from **Settings → Remote**, or use a WebRTC browser on your controller device. If the host lists several addresses, select one reachable from the controller and click **Copy address**. Enter that address on the controller. Compare the certificate fingerprint before trusting it; browser users should follow the [certificate setup](docs/advanced.md#connect-remotely) first.
 4. Sign in, choose a display, and control the Mac. One controller can connect at a time.
 
 Use a reachable LAN or VPN address. For access over the internet, see [self-hosted setup](self-host/cloudflare/README.md). Remote access requires Vela to be running in a logged-in session; it does not provide first login after boot or FileVault access. Audio, file transfer, and clipboard sync are not supported.

@@ -49,6 +49,9 @@ window.runResponsiveLayoutChecks = async () => {
     const state = frame($('control-state')), stats = frame($('stats'));
     assert(!overlaps(state, stats), `${language}: status text and video metrics do not overlap`);
     assert(inside(stats, frame($('statusbar'))), `${language}: video metrics remain visible`);
+    const zoom = frame($('quick-zoom'));
+    assert(inside(zoom, frame($('statusbar'))) && !overlaps(zoom, state) && !overlaps(zoom, stats),
+      `${language}: quick zoom fits beside status and metrics`);
     for (const id of ['display-panel', 'quality-panel', 'mouse-panel', 'privacy-panel', 'keyboard-panel']) {
       const button = tools.querySelector(`[data-panel="${id}"]`);
       button.click();
