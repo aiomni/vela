@@ -40,7 +40,7 @@ final class SettingsSlider: NSView {
         super.layout()
         for (position, label) in labels {
             label.sizeToFit()
-            label.setFrameOrigin(NSPoint(x: min(max(0, scale.bounds.width * position - label.frame.width / 2),
+            label.setFrameOrigin(NSPoint(x: min(max(0, scale.bounds.width * CGFloat(position) - label.frame.width / CGFloat(2)),
                                                scale.bounds.width - label.frame.width), y: 0))
         }
     }

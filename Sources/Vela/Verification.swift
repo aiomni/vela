@@ -628,7 +628,11 @@ func verifyVela() throws {
             context.draw(image, in: CGRect(x: 0, y: 0, width: 48, height: 48))
             let bytes = Array(UnsafeBufferPointer(start: bitmap.bitmapData!, count: 48 * 48 * 4))
             if let previous {
-                let delta = zip(bytes, previous).map { abs(Double($0) - Double($1)) / 255 }.reduce(0, +) / Double(bytes.count)
+                var totalDelta = 0.0
+                for (current, prior) in zip(bytes, previous) {
+                    totalDelta += abs(Double(current) - Double(prior)) / 255
+                }
+                let delta = totalDelta / Double(bytes.count)
                 maximumDelta = max(maximumDelta, delta)
                 if palette == .stars {
                     // Whole-frame averaging can hide a flashing small star. Check local
