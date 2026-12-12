@@ -326,8 +326,22 @@ final class RemoteSettingsController: NSObject {
         let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 68))
         accessory.addSubview(password); accessory.addSubview(confirmation); alert.accessoryView = accessory
         alert.window.initialFirstResponder = password
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard password.stringValue == confirmation.stringValue else { errorLabel.stringValue = L("The passwords do not match."); return }
+        while true {
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let fieldToCorrect: NSSecureTextField
+            do {
+                try PasswordVerifier.validatePassword(password.stringValue)
+                if password.stringValue == confirmation.stringValue { break }
+                alert.informativeText = L("The passwords do not match.")
+                fieldToCorrect = confirmation
+            } catch {
+                alert.informativeText = L(error.localizedDescription)
+                fieldToCorrect = password
+            }
+            alert.window.initialFirstResponder = fieldToCorrect
+            alert.window.makeFirstResponder(fieldToCorrect)
+            fieldToCorrect.selectText(nil)
+        }
         let secret = password.stringValue
         password.stringValue = ""; confirmation.stringValue = ""
         busy = true; enabledButton.isEnabled = false; passwordButton.isEnabled = false; authenticationButton.isEnabled = false

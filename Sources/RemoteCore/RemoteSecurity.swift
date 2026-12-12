@@ -9,10 +9,14 @@ public struct PasswordVerifier: Codable, Equatable, Sendable {
     public let iterations: UInt32
     public static let defaultIterations: UInt32 = 600_000
 
-    public init(password: String, iterations: UInt32 = defaultIterations) throws {
+    public static func validatePassword(_ password: String) throws {
         guard password.count >= 10, password.utf8.count <= 1024 else {
             throw RemoteError.message("The access password must have at least 10 characters and at most 1024 bytes.")
         }
+    }
+
+    public init(password: String, iterations: UInt32 = defaultIterations) throws {
+        try Self.validatePassword(password)
         self.salt = try RemoteSecurity.randomBytes(count: 32)
         self.iterations = iterations
         self.digest = try Self.derive(password, salt: salt, iterations: iterations)
