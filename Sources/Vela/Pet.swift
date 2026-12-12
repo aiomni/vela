@@ -861,10 +861,11 @@ final class PetController {
         return image
     }
 
+    // The full-color discs are opaque. Use cutouts for AppKit's tinted off states.
     private static let powerIcon = approvedIcon("power")
-    private static let powerInactiveIcon = approvedIcon("power", template: true)
+    private static let powerInactiveIcon = approvedIcon("power-off", template: true)
     private static let robotIcon = approvedIcon("agent")
-    private static let robotInactiveIcon = approvedIcon("agent", template: true)
+    private static let robotInactiveIcon = approvedIcon("agent-off", template: true)
     private static let displayModeIcon = approvedIcon("display")
     private static let systemModeIcon = approvedIcon("system")
     private static let lidModeIcon = approvedIcon("lid")
@@ -922,7 +923,7 @@ final class PetController {
         powerButton.imagePosition = .imageOnly
         powerButton.isBordered = false
         powerButton.wantsLayer = true
-        powerButton.layer?.cornerRadius = 7
+        powerButton.layer?.cornerRadius = Self.controlIconSize.height / 2
         powerButton.setButtonType(.pushOnPushOff)
         powerButton.target = self
         powerButton.action = #selector(togglePower)
@@ -1018,7 +1019,7 @@ final class PetController {
         agentButton.imagePosition = .imageOnly
         agentButton.isBordered = false
         agentButton.wantsLayer = true
-        agentButton.layer?.cornerRadius = 7
+        agentButton.layer?.cornerRadius = Self.controlIconSize.height / 2
         agentButton.setButtonType(.pushOnPushOff)
         agentButton.target = self
         agentButton.action = #selector(toggleAgentWatch)

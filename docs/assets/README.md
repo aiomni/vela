@@ -1,6 +1,6 @@
 # Guide screenshots
 
-Captured on 2026-12-10 from the current Vela working tree on macOS, using the actual AppKit companion and menus in an isolated documentation preview.
+The menu screenshots were captured on 2026-12-10 using the actual AppKit companion and menus in an isolated documentation preview. The toolbar screenshot was refreshed on 2026-12-12 by rendering the native companion view offscreen with private preferences. The English and Simplified Chinese toolbar renders matched. The glass background can vary on a live desktop.
 
 - `companion-toolbar.png`: companion enlarged for readability, toolbar below it; manual keep-awake and Agent watch are off.
 - `companion-menu.en.png` and `companion-menu.zh-CN.png`: companion context menu.

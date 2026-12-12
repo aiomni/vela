@@ -26,7 +26,7 @@ Choose your language in **Settings → General → Language**. English is the de
 | --- | --- |
 | Power | Turn manual keep-awake on or off. |
 | Agent | Toggle automatic keep-awake for monitored coding agents. |
-| Mode | Choose display awake, system awake, or closed-lid operation. |
+| Mode | The sun keeps the display awake. The moon lets the display sleep while the Mac runs. The laptop keeps the Mac running with the lid closed. |
 | Blackout | Start a five-second countdown to disconnect physical displays. Press **Esc** to cancel. |
 | Settings | Open Vela settings. |
 
