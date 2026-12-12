@@ -240,12 +240,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         mainMenu.addItem(appItem)
         NSApp.mainMenu = mainMenu
         hotKey.onPress = { [weak self] action in self?.performShortcut(action) }
-        settings.shortcuts.hotCorners.onTrigger = { [weak self] action in
+        settings.shortcuts.hotCorners.onTrigger = { [weak self] hit in
             guard let self, !terminationPending, !settings.shortcuts.isRecording, NSApp.modalWindow == nil,
                   companionBlackoutTask == nil, remoteRuntime?.service.displayPrivacyInProgress != true else { return }
             let session = DesktopSessionSnapshot.current()
             guard session.available, session.onConsole, session.loginDone, !session.locked else { return }
-            performShortcut(action)
+            let region = hit.holdRegion(mainDisplayHeight: CGDisplayBounds(CGMainDisplayID()).height)
+            startCompanionBlackout(hotCorner: region)
         }
         physicalInput.onPhysicalInput = { [weak self] in
             guard let self, self.power.isEnabled else { return }
@@ -738,6 +739,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func beginCompanionBlackout() {
+        startCompanionBlackout(hotCorner: nil)
+    }
+
+    private func startCompanionBlackout(hotCorner: CGRect?) {
         guard canBeginCompanionBlackout, let service = remoteRuntime?.service else { return }
         if PhysicalDisplayBlackout.isAvailable && VirtualDisplay.isAvailable && !PhysicalDisplayBlackout.canObserveLocalInput {
             if !CGRequestListenEventAccess() {
@@ -775,7 +780,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 self.pet.setBlackout(active: service.companionBlackoutActive)
             }
             do {
-                try countdown.start { [weak self] in self?.companionBlackoutTask?.cancel() }
+                try countdown.start(hotCorner: hotCorner) { [weak self] in
+                    self?.companionBlackoutTask?.cancel()
+                }
                 let initialWindowCapture = Task { await service.captureCompanionWindowLayout() }
                 var latestWindowCapture: Task<CompanionWindowLayout?, Never>?
                 defer {
@@ -789,7 +796,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 let latestWindowLayout = await latestWindowCapture?.value
                 let windowLayout = await initialWindowLayout?.refreshed(with: latestWindowLayout) ?? latestWindowLayout
                 try Task.checkCancellation()
-                try await service.beginCompanionBlackout(windowLayout: windowLayout,
+                try await service.beginCompanionBlackout(windowLayout: windowLayout, hotCorner: hotCorner,
+                    onCommit: { countdown.stopTrackingCorner() },
                     lockBeforeRestore: recovery == .systemLockScreen,
                     preparePrivacyScreen: privacyScreen.map { screen in
                         { id in try await screen.prepare(on: id) }

@@ -674,6 +674,7 @@ public final class RemoteHostService {
     }
 
     public func beginCompanionBlackout(windowLayout initialWindowLayout: CompanionWindowLayout? = nil,
+                                       hotCorner: CGRect? = nil, onCommit: (() -> Void)? = nil,
                                        lockBeforeRestore: Bool = false,
                                        preparePrivacyScreen: ((UInt32) async throws -> Void)? = nil,
                                        coverDisplayTransition: ((VirtualDisplayConfiguration?) async throws -> Void)? = nil) async throws {
@@ -761,6 +762,7 @@ public final class RemoteHostService {
             try await blackout.begin(snapshot: snapshot, replacements: replacements.mapValues(\.id),
                                      lockBeforeRestore: lockBeforeRestore, localAuthentication: localAuthentication,
                                      authenticationDisplayID: companionAuthenticationDisplay?.id,
+                                     hotCorner: hotCorner, onCommit: onCommit,
                                      mayCommit: mayCommit)
         } catch {
             if blackout.isActive {

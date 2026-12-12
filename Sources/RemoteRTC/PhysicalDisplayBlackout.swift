@@ -144,6 +144,7 @@ public struct BlackoutLayout: Codable, Sendable {
     let replacements: [UInt32: UInt32]?
     let replacementDisplays: [BlackoutDisplay]?
     let localAuthentication: Bool?
+    let hotCorner: CGRect?
     // Some development builds persisted a separate source for each output.
     let authenticationDisplays: [UInt32: BlackoutDisplay]?
     let authenticationDisplay: BlackoutDisplay?
@@ -166,13 +167,14 @@ public struct BlackoutLayout: Codable, Sendable {
         replacements = nil
         replacementDisplays = nil
         localAuthentication = nil
+        hotCorner = nil
         authenticationDisplays = nil
         authenticationDisplay = nil
     }
 
     @MainActor
     init(snapshot: PhysicalDisplaySnapshot, replacements: [UInt32: UInt32], lockBeforeRestore: Bool,
-         localAuthentication: Bool, authenticationDisplayID: UInt32?) throws {
+         localAuthentication: Bool, authenticationDisplayID: UInt32?, hotCorner: CGRect? = nil) throws {
         let ids = Set(replacements.values)
         guard Self.supported, Set(replacements.keys) == Set(snapshot.configurations.keys),
               localAuthentication == (authenticationDisplayID != nil),
@@ -187,6 +189,7 @@ public struct BlackoutLayout: Codable, Sendable {
         virtualID = replacements[snapshot.mainID] ?? snapshot.mainID
         self.lockBeforeRestore = lockBeforeRestore
         self.localAuthentication = localAuthentication
+        self.hotCorner = hotCorner
         self.replacements = replacements
         let prepared = try ids.map(BlackoutDisplay.init)
         for (source, target) in replacements {
@@ -564,9 +567,10 @@ public enum PhysicalDisplayWatchdog {
         presented ? expectedTopology : preparationSeconds < 8
     }
 
-    nonisolated static func isRestoreInput(_ event: CGEvent, isActive: Bool) -> Bool {
-        isActive && event.getIntegerValueField(.eventSourceUnixProcessID) == 0 &&
-            event.getIntegerValueField(.eventSourceUserData) != 0x41575045545243
+    nonisolated static func isRestoreInput(_ event: CGEvent, isActive: Bool, hotCorner: CGRect? = nil) -> Bool {
+        guard isActive, event.getIntegerValueField(.eventSourceUnixProcessID) == 0,
+              event.getIntegerValueField(.eventSourceUserData) != 0x41575045545243 else { return false }
+        return event.type != .mouseMoved || hotCorner?.contains(event.location) != true
     }
 
     private final class Input {
@@ -576,6 +580,7 @@ public enum PhysicalDisplayWatchdog {
         var failed = false
         var armed = false
         var committedPath: String?
+        var hotCorner: CGRect?
 
         var isActive: Bool {
             guard let committedPath else { return armed }
@@ -591,8 +596,14 @@ public enum PhysicalDisplayWatchdog {
                 let input = Unmanaged<Input>.fromOpaque(context).takeUnretainedValue()
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     input.failed = true
-                } else if PhysicalDisplayWatchdog.isRestoreInput(event, isActive: input.isActive) {
-                    input.requested = true
+                } else {
+                    // Remember a corner exit during the display commit. Recovery must
+                    // wait for the parent to finish the WindowServer transaction.
+                    let trackingExit = type == .mouseMoved && input.hotCorner != nil
+                    if PhysicalDisplayWatchdog.isRestoreInput(event, isActive: trackingExit || input.isActive,
+                                                              hotCorner: input.hotCorner) {
+                        input.requested = true
+                    }
                 }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque())
@@ -631,6 +642,7 @@ public enum PhysicalDisplayWatchdog {
               let layout = try? JSONDecoder().decode(BlackoutLayout.self, from: data),
               layout.owner == getppid() else { return 2 }
         let input = Input()
+        input.hotCorner = layout.hotCorner
         if layout.replacements != nil { input.committedPath = directory.appendingPathComponent("committed").path }
         guard input.start() else { return 3 }
         defer { input.stop() }
@@ -654,8 +666,9 @@ public enum PhysicalDisplayWatchdog {
             let topologySettled = (input.committedPath == nil ? activeSince : committedSince).map { now - $0 > 0.8 } ?? false
             input.armed = input.committedPath == nil ? topologySettled : committedSince != nil
             if input.failed { reason = "input-monitor-stopped"; break }
-            if input.requested {
+            if input.requested && (input.hotCorner == nil || committedSince != nil) {
                 input.requested = false
+                input.hotCorner = nil
                 if layout.localAuthentication != true {
                     reason = "local-input"; break
                 }
@@ -858,14 +871,16 @@ public final class PhysicalDisplayBlackout {
                       lockBeforeRestore: Bool = false,
                       localAuthentication: Bool = false,
                       authenticationDisplayID: UInt32? = nil,
+                      hotCorner: CGRect? = nil, onCommit: (() -> Void)? = nil,
                       mayCommit: () -> Bool) async throws {
         try await begin(layout: BlackoutLayout(snapshot: snapshot, replacements: replacements,
                                                 lockBeforeRestore: lockBeforeRestore,
                                                 localAuthentication: localAuthentication,
-                                                authenticationDisplayID: authenticationDisplayID), mayCommit: mayCommit)
+                                                authenticationDisplayID: authenticationDisplayID, hotCorner: hotCorner),
+                        onCommit: onCommit, mayCommit: mayCommit)
     }
 
-    private func begin(layout saved: BlackoutLayout, mayCommit: () -> Bool) async throws {
+    private func begin(layout saved: BlackoutLayout, onCommit: (() -> Void)? = nil, mayCommit: () -> Bool) async throws {
         guard !isActive, process == nil else { throw RemoteError.message("Physical display shutdown is already in progress.") }
         guard !FileManager.default.fileExists(atPath: directory.appendingPathComponent("layout.json").path) else {
             throw RemoteError.message("Physical display restoration is incomplete. Retrying.")
@@ -902,6 +917,7 @@ public final class PhysicalDisplayBlackout {
             if saved.replacements != nil {
                 // Keep AppKit responsive to WindowServer's reconfiguration
                 // notifications while the countdown cover is still visible.
+                onCommit?()
                 committingBlackout = true
                 defer { committingBlackout = false }
                 try await DisplayConfigurationQueue.perform { try saved.disablePhysicalDisplays() }

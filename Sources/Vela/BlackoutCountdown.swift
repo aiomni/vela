@@ -23,6 +23,7 @@ struct BlackoutCountdownFrame {
 
 @MainActor
 final class BlackoutCountdownView: NSView {
+    var triggeredByCorner = false
     var elapsed: TimeInterval = 0 {
         didSet {
             guard elapsed != oldValue else { return }
@@ -121,7 +122,7 @@ final class BlackoutCountdownView: NSView {
         context.strokePath()
         context.restoreGState()
 
-        let hint = L("Esc to cancel")
+        let hint = triggeredByCorner ? L("Move out of the corner or press Esc to cancel") : L("Esc to cancel")
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: max(12, min(16, radius * 0.06)), weight: .medium),
             .foregroundColor: NSColor.white.withAlphaComponent(0.72),
@@ -154,6 +155,7 @@ final class BlackoutCountdown {
     private var began: TimeInterval = 0
     private var monitoringFailed = false
     private var cancelled = false
+    private var hotCorner: CGRect?
     private var onCancel: (() -> Void)?
 
     nonisolated static func isCancelInput(_ event: CGEvent) -> Bool {
@@ -162,10 +164,28 @@ final class BlackoutCountdown {
             event.getIntegerValueField(.eventSourceUserData) != 0x41575045545243
     }
 
-    func start(onCancel: @escaping () -> Void) throws {
+    func stopTrackingCorner() {
+        hotCorner = nil
+    }
+
+    nonisolated static func leftCorner(_ event: CGEvent, region: CGRect?) -> Bool {
+        guard let region, event.type == .mouseMoved || event.type == .leftMouseDragged ||
+                event.type == .rightMouseDragged || event.type == .otherMouseDragged else { return false }
+        return PhysicalInputMonitor.isPhysical(event) &&
+            event.getIntegerValueField(.eventSourceUserData) != 0x41575045545243 &&
+            !region.contains(event.location)
+    }
+
+    func start(hotCorner: CGRect? = nil, onCancel: @escaping () -> Void) throws {
         self.onCancel = onCancel
+        self.hotCorner = hotCorner
+        var types: [CGEventType] = [.keyDown]
+        if hotCorner != nil {
+            types += [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        }
+        let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         guard let tap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .listenOnly,
-                                          eventsOfInterest: 1 << CGEventType.keyDown.rawValue,
+                                          eventsOfInterest: mask,
                                           callback: { _, type, event, context in
             guard let context else { return Unmanaged.passUnretained(event) }
             let countdown = Unmanaged<BlackoutCountdown>.fromOpaque(context).takeUnretainedValue()
@@ -173,12 +193,12 @@ final class BlackoutCountdown {
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     countdown.monitoringFailed = true
                     countdown.onCancel?()
-                } else if BlackoutCountdown.isCancelInput(event) {
+                } else if BlackoutCountdown.isCancelInput(event) || BlackoutCountdown.leftCorner(event, region: countdown.hotCorner) {
                     countdown.cancelled = true
                     countdown.onCancel?()
                 }
             }
-            // The countdown observes Escape. All keyboard and pointer events keep flowing.
+            // All keyboard and pointer events keep flowing.
             return Unmanaged.passUnretained(event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
             throw RemoteError.message("Local input recovery monitoring could not start. Check Input Monitoring access.")
@@ -186,10 +206,20 @@ final class BlackoutCountdown {
         self.tap = tap
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        // Permission prompts may have moved the pointer before the tap was installed.
+        if let hotCorner {
+            guard let point = CGEvent(source: nil)?.location, hotCorner.contains(point) else {
+                throw CancellationError()
+            }
+        }
         began = ProcessInfo.processInfo.systemUptime
         for screen in NSScreen.screens {
             guard let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { continue }
             let panel = Self.makeCountdownPanel(frame: screen.frame)
+            if hotCorner != nil, let view = panel.contentView as? BlackoutCountdownView {
+                view.triggeredByCorner = true
+                view.setAccessibilityHelp(L("Move out of the corner or press Esc to cancel"))
+            }
             panel.orderFrontRegardless()
             windows.append((displayID.uint32Value, panel))
         }

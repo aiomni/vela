@@ -339,37 +339,58 @@ private func verifyHotCorners(defaults: UserDefaults) {
         precondition(CornerHit.at(CGPoint(x: 200, y: 899), screens: frames) == nil)
         precondition(CornerHit.at(CGPoint(x: 1440, y: 900), screens: frames)?.corner == .topRight)
     }
+    for action in ShortcutAction.allCases {
+        defaults.set([ScreenCorner.topLeft.rawValue: action.rawValue], forKey: HotCorners.preferenceKey)
+        let restored = HotCorners(defaults: defaults)
+        precondition(restored.isEnabled(.topLeft) == (action == .disconnectDisplays))
+    }
+    defaults.removeObject(forKey: HotCorners.preferenceKey)
     let settings = ShortcutSettingsController(hotKey: HotKey(defaults: defaults), defaults: defaults)
     for corner in ScreenCorner.allCases {
         let button = settings.cornerButtons[corner]!
-        precondition(settings.hotCorners.action(for: corner) == nil)
-        for (index, action) in ShortcutAction.allCases.enumerated() {
-            button.selectItem(at: index + 1)
-            _ = button.sendAction(button.action, to: button.target)
-            precondition(HotCorners(defaults: defaults).action(for: corner) == action)
-        }
+        precondition(button.itemTitles == [L("None"), ShortcutAction.disconnectDisplays.title])
+        precondition(!settings.hotCorners.isEnabled(corner))
+        button.selectItem(at: 1)
+        _ = button.sendAction(button.action, to: button.target)
+        settings.refresh()
+        precondition(button.indexOfSelectedItem == 1 && HotCorners(defaults: defaults).isEnabled(corner))
         button.selectItem(at: 0)
         _ = button.sendAction(button.action, to: button.target)
-        precondition(HotCorners(defaults: defaults).action(for: corner) == nil)
+        precondition(!HotCorners(defaults: defaults).isEnabled(corner))
     }
     let corners = settings.hotCorners
-    for action in ShortcutAction.allCases {
-        var fired: [ShortcutAction] = []
-        corners.set(action, for: .topLeft)
-        corners.onTrigger = { fired.append($0) }
-        for (i, occupied) in [true, false].enumerated() {
-            let start = Double(i)
-            corners.sample(point: CGPoint(x: 300, y: 300), screens: [primary], now: start, dragging: false, reserved: { _ in occupied })
-            for offset in [0.1, 0.7, 0.9] {
-                corners.sample(point: CGPoint(x: 0, y: 899), screens: [primary], now: start + offset, dragging: false, reserved: { _ in occupied })
-            }
-            precondition(fired == (occupied ? [] : [action]))
+    var fired: [CornerHit] = []
+    corners.setEnabled(true, for: .topLeft)
+    corners.onTrigger = { fired.append($0) }
+    for (i, occupied) in [true, false].enumerated() {
+        let start = Double(i)
+        corners.sample(point: CGPoint(x: 300, y: 300), screens: [primary], now: start, dragging: false, reserved: { _ in occupied })
+        for offset in [0.1, 0.7, 0.9] {
+            corners.sample(point: CGPoint(x: 0, y: 899), screens: [primary], now: start + offset, dragging: false, reserved: { _ in occupied })
         }
-        corners.onTrigger = nil
+        precondition(fired == (occupied ? [] : [CornerHit(screen: primary, corner: .topLeft)]))
     }
+    corners.onTrigger = nil
     corners.reset()
     precondition(defaults.object(forKey: HotCorners.preferenceKey) == nil)
-    print("PASS: four hot corners support saved actions, separate displays, dwell, re-entry, and drag suppression")
+
+    for (corner, origin) in [(ScreenCorner.topLeft, CGPoint(x: -1920, y: 20)),
+                             (.topRight, CGPoint(x: -24, y: 20)),
+                             (.bottomLeft, CGPoint(x: -1920, y: 1076)),
+                             (.bottomRight, CGPoint(x: -24, y: 1076))] {
+        let region = CornerHit(screen: left, corner: corner).holdRegion(mainDisplayHeight: primary.height)
+        precondition(region == CGRect(origin: origin, size: CGSize(width: 24, height: 24)))
+        let motion = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                             mouseCursorPosition: CGPoint(x: region.midX, y: region.midY), mouseButton: .left)!
+        motion.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        precondition(!BlackoutCountdown.leftCorner(motion, region: region))
+        motion.location = CGPoint(x: region.maxX, y: region.midY)
+        precondition(BlackoutCountdown.leftCorner(motion, region: region))
+        precondition(!BlackoutCountdown.leftCorner(motion, region: nil))
+        motion.setIntegerValueField(.eventSourceUserData, value: 0x41575045545243)
+        precondition(!BlackoutCountdown.leftCorner(motion, region: region))
+    }
+    print("PASS: hot corners only disconnect displays, respect reserved corners, and cancel on local exit")
 }
 
 @MainActor

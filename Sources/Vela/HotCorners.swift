@@ -31,6 +31,16 @@ struct CornerHit: Equatable {
     let screen: CGRect
     let corner: ScreenCorner
 
+    // Quartz events use the top of the main display as their vertical origin.
+    func holdRegion(mainDisplayHeight: CGFloat) -> CGRect {
+        let side: CGFloat = 24
+        let left = corner == .topLeft || corner == .bottomLeft
+        let top = corner == .topLeft || corner == .topRight
+        return CGRect(x: left ? screen.minX : screen.maxX - side,
+                      y: mainDisplayHeight - (top ? screen.maxY : screen.minY + side),
+                      width: side, height: side)
+    }
+
     static func at(_ p: CGPoint, screens: [CGRect]) -> Self? {
         // Resolve the screen first so adjacent displays at a shared edge cannot both fire.
         guard let screen = screens.first(where: { p.x >= $0.minX && p.x < $0.maxX && p.y >= $0.minY && p.y < $0.maxY }) ?? screens.first(where: {
@@ -73,19 +83,20 @@ final class HotCorners {
     private var dwell = CornerDwell()
     private var lastPoint: CGPoint?
     private var hit: CornerHit?
-    var onTrigger: ((ShortcutAction) -> Void)? { didSet { updateTimer() } }
+    var onTrigger: ((CornerHit) -> Void)? { didSet { updateTimer() } }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
-        bindings = defaults.dictionary(forKey: Self.preferenceKey) as? [String: String] ?? [:]
+        let saved = defaults.dictionary(forKey: Self.preferenceKey) as? [String: String] ?? [:]
+        bindings = saved.filter { ScreenCorner(rawValue: $0.key) != nil && $0.value == ShortcutAction.disconnectDisplays.rawValue }
     }
 
-    func action(for corner: ScreenCorner) -> ShortcutAction? {
-        bindings[corner.rawValue].flatMap(ShortcutAction.init(rawValue:))
+    func isEnabled(_ corner: ScreenCorner) -> Bool {
+        bindings[corner.rawValue] != nil
     }
 
-    func set(_ action: ShortcutAction?, for corner: ScreenCorner) {
-        bindings[corner.rawValue] = action?.rawValue
+    func setEnabled(_ enabled: Bool, for corner: ScreenCorner) {
+        bindings[corner.rawValue] = enabled ? ShortcutAction.disconnectDisplays.rawValue : nil
         defaults.set(bindings, forKey: Self.preferenceKey)
         updateTimer()
     }
@@ -106,7 +117,7 @@ final class HotCorners {
         timer?.invalidate()
         timer = nil
         resetPointer()
-        guard onTrigger != nil, ScreenCorner.allCases.contains(where: { action(for: $0) != nil }) else { return }
+        guard onTrigger != nil, !bindings.isEmpty else { return }
         let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.sample(point: NSEvent.mouseLocation, screens: NSScreen.screens.map(\.frame),
@@ -126,7 +137,7 @@ final class HotCorners {
             lastPoint = point
         }
         guard dwell.triggered(at: hit, now: now, allowed: !dragging),
-              let corner = hit?.corner, let action = action(for: corner), !reserved(corner) else { return }
-        onTrigger?(action)
+              let hit, isEnabled(hit.corner), !reserved(hit.corner) else { return }
+        onTrigger?(hit)
     }
 }

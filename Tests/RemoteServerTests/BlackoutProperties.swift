@@ -98,10 +98,13 @@ final class BlackoutProperties: XCTestCase {
 
     func testRecoveryRecordsPreserveOriginalGeometryAndPrivacyMirrorOwnership() throws {
         for count in 1...6 {
-            let displays = (1...count).map { id in
-                ["id": UInt32(id), "vendor": 1, "model": 2, "serial": id, "x": -1440 * (id - 1),
-                 "y": -80 * id, "width": 1440, "height": 900, "pixelWidth": 2880, "pixelHeight": 1800,
-                 "modeID": id * 2, "mirror": id.isMultiple(of: 2) ? 1 : 0, "rotation": id * 90 % 360] as [String: Any]
+            let displays = (1...count).map { (id: Int) -> [String: Any] in
+                let originX = -1440 * (id - 1)
+                let originY = -80 * id
+                let rotation = id * 90 % 360
+                return ["id": UInt32(id), "vendor": 1, "model": 2, "serial": id, "x": originX,
+                        "y": originY, "width": 1440, "height": 900, "pixelWidth": 2880, "pixelHeight": 1800,
+                        "modeID": id * 2, "mirror": id.isMultiple(of: 2) ? 1 : 0, "rotation": rotation]
             }
             for ordered in [displays, Array(displays.reversed())] {
                 for shared in [false, true] {
@@ -119,6 +122,11 @@ final class BlackoutProperties: XCTestCase {
                     let layout = try JSONDecoder().decode(BlackoutLayout.self, from: JSONSerialization.data(withJSONObject: raw))
                     let decoded = try JSONDecoder().decode(BlackoutLayout.self, from: JSONEncoder().encode(layout))
                     let context = "\(count) outputs, shared=\(shared)"
+                    XCTAssertNil(decoded.hotCorner, context)
+                    let region = CGRect(x: -1440, y: -80, width: 24, height: 24)
+                    raw["hotCorner"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(region))
+                    let cornerLayout = try JSONDecoder().decode(BlackoutLayout.self, from: JSONSerialization.data(withJSONObject: raw))
+                    XCTAssertEqual(cornerLayout.hotCorner, region, context)
                     XCTAssertEqual(decoded.mainID, 1, context)
                     XCTAssertEqual(decoded.replacements, replacements, context)
                     XCTAssertEqual(Set(decoded.authenticationMirrors.keys), Set(replacements.keys), context)

@@ -98,6 +98,22 @@ final class RemoteServerTests: XCTestCase {
         XCTAssertTrue(PhysicalDisplayWatchdog.isRestoreInput(mouse, isActive: true))
     }
 
+    func testOnlyHotCornerBlackoutToleratesPointerMotionInsideItsOrigin() {
+        let region = CGRect(x: -24, y: 0, width: 24, height: 24)
+        let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                            mouseCursorPosition: CGPoint(x: -1, y: 1), mouseButton: .left)!
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        XCTAssertTrue(PhysicalDisplayWatchdog.isRestoreInput(event, isActive: true))
+        XCTAssertFalse(PhysicalDisplayWatchdog.isRestoreInput(event, isActive: true, hotCorner: region))
+        event.type = .leftMouseDown
+        XCTAssertTrue(PhysicalDisplayWatchdog.isRestoreInput(event, isActive: true, hotCorner: region))
+        event.type = .mouseMoved
+        event.location = CGPoint(x: -1, y: 24)
+        XCTAssertTrue(PhysicalDisplayWatchdog.isRestoreInput(event, isActive: true, hotCorner: region))
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: 123)
+        XCTAssertFalse(PhysicalDisplayWatchdog.isRestoreInput(event, isActive: true, hotCorner: region))
+    }
+
     func testCompanionReplacementModesPreservePhysicalBackingWithoutExpandingRemoteLimits() throws {
         let retina = PhysicalDisplaySnapshot.replacementMode(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160)
         XCTAssertEqual(retina, .init(width: 3840, height: 2160, hiDPI: true))

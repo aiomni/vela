@@ -52,16 +52,14 @@ final class ShortcutSettingsController: NSObject {
             button.target = self
             button.action = #selector(cornerChanged(_:))
             button.addItem(withTitle: L("None"))
-            for action in ShortcutAction.allCases {
-                button.addItem(withTitle: action.title)
-                button.lastItem?.representedObject = action.rawValue
-            }
+            button.addItem(withTitle: ShortcutAction.disconnectDisplays.title)
+            button.lastItem?.representedObject = ShortcutAction.disconnectDisplays.rawValue
             cornerButtons[corner] = button
             return SettingsStyle.row(corner.title, button)
         }
         page = SettingsPageView(.shortcuts, sections: [SettingsStyle.group(rows), hint,
             SettingsStyle.heading(L("Hot corners")), SettingsStyle.group(cornerRows),
-            SettingsStyle.note(L("Pause in a corner for half a second to trigger its action on any display. Corners assigned in macOS are reserved."))])
+            SettingsStyle.note(L("Pause in a corner for half a second to start the countdown. Move out of the corner to cancel or wake the displays. macOS corners take priority."))])
         refresh()
     }
 
@@ -79,9 +77,8 @@ final class ShortcutSettingsController: NSObject {
     func refresh() {
         for (corner, button) in cornerButtons {
             button.item(at: 0)?.title = L("None")
-            for (index, action) in ShortcutAction.allCases.enumerated() { button.item(at: index + 1)?.title = action.title }
-            let selected = hotCorners.action(for: corner)
-            button.selectItem(at: selected.flatMap { ShortcutAction.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+            button.item(at: 1)?.title = ShortcutAction.disconnectDisplays.title
+            button.selectItem(at: hotCorners.isEnabled(corner) ? 1 : 0)
             button.isEnabled = !corner.usedByDock
             button.toolTip = button.isEnabled ? nil : L("This corner is assigned in macOS System Settings.")
             button.setAccessibilityLabel(corner.title)
@@ -102,8 +99,8 @@ final class ShortcutSettingsController: NSObject {
 
     @objc private func cornerChanged(_ sender: NSPopUpButton) {
         guard let corner = cornerButtons.first(where: { $0.value === sender })?.key else { return }
-        let action = (sender.selectedItem?.representedObject as? String).flatMap(ShortcutAction.init(rawValue:))
-        hotCorners.set(action, for: corner)
+        let selected = sender.selectedItem?.representedObject as? String
+        hotCorners.setEnabled(selected == ShortcutAction.disconnectDisplays.rawValue, for: corner)
     }
 
     @objc private func recordShortcut(_ sender: NSButton) {
