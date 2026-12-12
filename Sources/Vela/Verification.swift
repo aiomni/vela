@@ -774,6 +774,8 @@ func verifyVela() throws {
         Localization.setLanguage(language)
         precondition(delegate.settings.window.title == L("Vela Settings"))
         precondition(delegate.toggleItem.title == L("Turn on keep-awake"))
+        verifyDurationMenuLabels(delegate.status.menu!.items[1])
+        verifyDurationMenuLabels(delegate.pet.view.menu!.items[1])
         precondition(delegate.status.menu?.items.contains(delegate.blackoutItem) == true)
         precondition(delegate.blackoutItem.title == L("Disconnect physical displays"))
         precondition(delegate.settings.durationField.placeholderString == L("Custom"))
@@ -1009,20 +1011,21 @@ func verifyVela() throws {
         print("PASS: bounded HDR geometry (\(ShaderMaterials.shared.starRenderer!.geometryVertexCount) vertices)")
     }
     precondition(delegate.toggleItem.title == L("Turn on keep-awake") && delegate.toggleItem.state == .off)
-    precondition(delegate.pet.view.menu?.items.count == 5)
+    let petMenu = delegate.pet.view.menu!
+    precondition(petMenu.items.count == 6)
     precondition(!delegate.status.menu!.items.contains { $0.title.contains(L("Move to bottom right")) || $0.title.contains("Reset") })
-    precondition(!delegate.pet.view.menu!.items.contains { $0.title.contains(L("Move to bottom right")) || $0.title.contains("Reset") })
-    let expressionMenu = delegate.pet.view.menu!.items[2].submenu!
+    precondition(!petMenu.items.contains { $0.title.contains(L("Move to bottom right")) || $0.title.contains("Reset") })
+    let expressionMenu = petMenu.item(withTitle: L("Expression"))!.submenu!
     expressionMenu.performActionForItem(at: 3)
     precondition(delegate.pet.view.moodOverride == "curious")
     expressionMenu.performActionForItem(at: 0)
     precondition(delegate.pet.view.moodOverride == nil)
     precondition(delegate.petDockItem.title == L("Dock to screen edge"))
-    delegate.pet.view.menu!.performActionForItem(at: 3)
+    petMenu.performActionForItem(at: petMenu.index(of: delegate.petDockItem))
     delegate.pet.completeDockTransition()
     precondition(delegate.pet.isDocked && delegate.pet.dockCollapseProgress == 1 &&
                  delegate.petDockItem.title == L("Undock from screen edge"))
-    delegate.pet.view.menu!.performActionForItem(at: 3)
+    petMenu.performActionForItem(at: petMenu.index(of: delegate.petDockItem))
     delegate.pet.completeDockTransition()
     precondition(!delegate.pet.isDocked && delegate.pet.dockCollapseProgress == 0 &&
                  delegate.petDockItem.title == L("Dock to screen edge"))
@@ -1198,12 +1201,12 @@ func verifyVela() throws {
     print("PASS: pet Agent button toggles automatic watch and reflects its state")
     delegate.toggle()
     let beforeClose = delegate.power.assertion!
-    delegate.pet.view.menu!.performActionForItem(at: 4)
+    petMenu.performActionForItem(at: petMenu.indexOfItem(withTitle: L("Hide companion")))
     precondition(!delegate.pet.panel.isVisible && delegate.power.assertion == beforeClose)
     precondition(delegate.petDisplayItem.title == L("Show companion"))
     sendShortcut(.toggleKeepAwake)
     precondition(!delegate.pet.panel.isVisible && !delegate.power.isEnabled, "Hotkey must not reopen the pet")
-    delegate.status.menu!.performActionForItem(at: 1)
+    delegate.status.menu!.performActionForItem(at: delegate.status.menu!.index(of: delegate.petDisplayItem))
     precondition(delegate.pet.panel.isVisible && !delegate.power.isEnabled)
     print("PASS: pet close preserves power state / hotkey stays hidden / menu-only reopen")
     let login = TestLoginItem()

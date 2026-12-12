@@ -30,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var watchSettings: WatchSettingsController!
     var status: NSStatusItem!
     let toggleItem = NSMenuItem()
+    let petToggleItem = NSMenuItem()
+    private(set) lazy var durationItem = makeDurationItem()
+    private(set) lazy var petDurationItem = makeDurationItem()
     let petDisplayItem = NSMenuItem()
     let petDockItem = NSMenuItem()
     let agentWatchItem = NSMenuItem()
@@ -141,9 +144,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
-        toggleItem.target = self
-        toggleItem.action = #selector(toggle)
-        menu.addItem(toggleItem)
+        let petMenu = NSMenu()
+        for (parent, powerItem, duration) in [(menu, toggleItem, durationItem), (petMenu, petToggleItem, petDurationItem)] {
+            powerItem.target = self
+            powerItem.action = #selector(toggle)
+            parent.addItem(powerItem)
+            parent.addItem(duration)
+        }
         petDisplayItem.target = self
         petDisplayItem.action = #selector(togglePetDisplay)
         menu.addItem(petDisplayItem)
@@ -196,12 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let quit = NSMenuItem(title: L("Quit Vela"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
         status.menu = menu
-        let petMenu = NSMenu()
-        for (title, action) in [(L("Turn off keep-awake"), #selector(toggle)), (L("Settings…"), #selector(showSettings))] {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            petMenu.addItem(item)
-        }
+        petMenu.addItem(withTitle: L("Settings…"), action: #selector(showSettings), keyEquivalent: "").target = self
         pet.view.menu = petMenu
         let expressions = NSMenu(title: L("Expression"))
         let automatic = NSMenuItem(title: L("Automatic"), action: #selector(PetView.selectMood(_:)), keyEquivalent: "")
@@ -351,9 +353,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    private func startManualKeepAwake(using mode: KeepAwakeMode) {
+    private func makeDurationItem() -> NSMenuItem {
+        let title = L("Keep awake for")
+        let submenu = NSMenu(title: title)
+        func add(_ duration: WakeDuration, _ label: String) {
+            let item = submenu.addItem(withTitle: label, action: #selector(selectDuration(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = duration
+        }
+        add(.minutes(30), L("{0} minutes", "30"))
+        for hours in [1, 2, 4, 8, 14, 24] {
+            add(.minutes(hours * 60), hours == 1 ? L("1 hour") : L("{0} hours", String(hours)))
+        }
+        add(.unlimited, L("Indefinitely"))
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func selectDuration(_ sender: NSMenuItem) {
+        guard !terminationPending, let duration = sender.representedObject as? WakeDuration else { return }
+        startManualKeepAwake(using: keepAwakeMode, preset: duration)
+    }
+
+    private func startManualKeepAwake(using mode: KeepAwakeMode, preset: WakeDuration? = nil) {
         if duty.source == .manual && duty.phase != .fault {
-            if keepAwakeMode != mode || (duty.phase == .manual && duty.effectiveMode != mode) {
+            if let preset {
+                armWakeCountdown(preset: preset)
+                refreshWakeCountdown()
+            } else if keepAwakeMode != mode || (duty.phase == .manual && duty.effectiveMode != mode) {
                 activateWatchMode(mode)
             } else if duty.phase == .manual {
                 applyDutyEffects(duty.tick(watchObservation()))
@@ -361,20 +389,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             return
         }
-        if wakeDuration.interval != nil && !physicalInput.start(requestPermission: true) {
+        if preset == nil && wakeDuration.interval != nil && !physicalInput.start(requestPermission: true) {
             showInputMonitorError()
             updateMenu()
             return
         }
         if keepAwakeMode != mode { saveWatchMode(mode) }
         do {
-            if mode == .lid {
-                startLidManualSession()
-                return
-            }
-            try power.enable(mode)
-            idleTimer.arm(at: ProcessInfo.processInfo.systemUptime)
-            startWakeTimer()
+            if mode != .lid { try power.enable(mode) }
+            armWakeCountdown(preset: preset)
             applyDutyEffects(duty.select(.manual, mode: mode, observation: watchObservation()))
             refreshWakeCountdown()
         }
@@ -397,11 +420,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         updateMenu()
     }
 
-    private func startLidManualSession() {
-        idleTimer.arm(at: ProcessInfo.processInfo.systemUptime)
+    private func armWakeCountdown(preset: WakeDuration?) {
+        if preset != nil { physicalInput.stop() }
+        wakeDeadline = nil
+        idleTimer.arm(at: ProcessInfo.processInfo.systemUptime, preset: preset)
         startWakeTimer()
-        applyDutyEffects(duty.select(.manual, mode: .lid, observation: watchObservation()))
-        updateMenu()
     }
 
     @objc private func selectWatchMode(_ sender: NSMenuItem) {
@@ -437,7 +460,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @discardableResult func setWakeDuration(_ duration: WakeDuration) -> Bool {
         let uptime = ProcessInfo.processInfo.systemUptime
-        if duty.source == .manual && power.isEnabled && duration.interval != nil && !physicalInput.isRunning {
+        let appliesNow = duty.source == .manual && idleTimer.armedAt != nil && idleTimer.preset == nil
+        if appliesNow && duration.interval != nil && !physicalInput.isRunning {
             guard physicalInput.start(requestPermission: true) else {
                 showInputMonitorError()
                 return false
@@ -447,9 +471,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         wakeDuration = duration
         duration.save(to: defaults)
         idleTimer.setDuration(duration, at: uptime)
-        if duty.source == .manual && power.isEnabled {
-            if duration.interval == nil { physicalInput.stop(); wakeDeadline = nil; wakeTimer?.invalidate(); wakeTimer = nil }
-            else { startWakeTimer(); refreshWakeCountdown() }
+        if appliesNow {
+            if duration.interval == nil { physicalInput.stop(); wakeDeadline = nil }
+            startWakeTimer()
+            refreshWakeCountdown()
         } else { updateMenu() }
         return true
     }
@@ -463,7 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func resumeKeepAwake(until deadline: Date) {
-        guard deadline > Date(), wakeDuration.interval != nil else { return }
+        guard deadline > Date(), idleTimer.usesIdleCountdown else { return }
         if !power.isEnabled { toggle() }
         guard duty.source == .manual, power.isEnabled else { return }
         idleTimer.resumeCountdown(remaining: deadline.timeIntervalSinceNow,
@@ -474,7 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private func startWakeTimer() {
         wakeTimer?.invalidate()
-        guard wakeDuration.interval != nil else { wakeTimer = nil; return }
+        guard idleTimer.interval != nil else { wakeTimer = nil; return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshWakeCountdown() }
         }
@@ -607,8 +632,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func refreshWakeCountdown(now: Date = Date(), uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard duty.source == .manual, power.isEnabled else { return }
-        if wakeDuration.interval != nil && !physicalInput.ensureRunning() {
+        guard duty.source == .manual, power.isEnabled || idleTimer.preset != nil else { return }
+        if idleTimer.usesIdleCountdown && !physicalInput.ensureRunning() {
             power.disable()
             stopWakeCountdown()
             applyDutyEffects(duty.select(.off, mode: .display, observation: watchObservation()))
@@ -629,6 +654,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let agentWatch = duty.source == .agent
         toggleItem.title = manual ? L("Turn off keep-awake") : L("Turn on keep-awake")
         toggleItem.state = manual ? .on : .off
+        petToggleItem.title = toggleItem.title
+        for parent in [durationItem, petDurationItem] {
+            for item in parent.submenu?.items ?? [] {
+                let selected = item.representedObject as? WakeDuration == idleTimer.preset
+                if (item.state == .on) != selected { item.state = selected ? .on : .off }
+            }
+        }
         pet?.setKeepAwakeState(manual: manual, holdingAssertion: power.isEnabled)
         pet?.setKeepAwakeMode(keepAwakeMode)
         pet?.setDutyPhase(duty.phase)
@@ -660,7 +692,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if heat == .serious && duty.phase != .thermalPaused {
             watchDetailItem.title += L(" · Device temperature is high")
         }
-        pet?.view.menu?.items.first?.title = toggleItem.title
         petDockItem.title = pet?.isDocked == true ? L("Undock from screen edge") : L("Dock to screen edge")
         petDisplayItem.title = pet?.panel.isVisible == true ? L("Hide companion") : L("Show companion")
         petDisplayItem.state = pet?.panel.isVisible == true ? .on : .off
@@ -693,7 +724,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             case .waiting where power.isEnabled:
                 button.toolTip = L("Vela · Enabled; countdown starts after {0} minutes of continuous idle time", "\(idleThreshold.minutes)")
             case .counting where power.isEnabled:
-                button.toolTip = L("Vela · Idle countdown remaining {0}", "\(stateLabel ?? "")")
+                button.toolTip = idleTimer.preset == nil
+                    ? L("Vela · Idle countdown remaining {0}", stateLabel ?? "")
+                    : L("Vela · Keep-awake remaining {0}", stateLabel ?? "")
             case .unlimited where power.isEnabled:
                 button.toolTip = L("Vela · Unlimited keep-awake")
             default:

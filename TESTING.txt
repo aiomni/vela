@@ -23,6 +23,11 @@ in a wide window. The groups should stay centered with consistent insets, and
 controls should fit in both languages. Check native slider keyboard access and
 navigation history. Chinese navigation titles each contain two characters.
 
+The --watch-policy-test command exercises both Keep awake for submenus with
+isolated preferences and real, short-lived power assertions. It checks all
+eight choices, synchronized checkmarks, and expiry with simulated elapsed time.
+Run with -velaLanguage en and -velaLanguage zh-Hans to check both languages.
+
 The native self-test briefly creates real IOKit power assertions and test windows,
 then releases them. It uses isolated preferences, remote settings, and login-item
 fakes. Live Metal drawable checks need a visible desktop; an obscured window makes

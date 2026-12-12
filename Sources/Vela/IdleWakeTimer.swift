@@ -21,30 +21,36 @@ struct IdleThreshold: Equatable {
     var interval: TimeInterval { TimeInterval(minutes) * 60 }
 }
 
-/// The selected duration measures a continuous spell of physical inactivity.
-/// Uptime keeps a wall-clock adjustment from changing the countdown.
+/// The saved duration measures continuous inactivity. Menu presets count from
+/// selection instead. Both use uptime so clock adjustments cannot change them.
 struct IdleWakeTimer {
     enum Phase { case off, waiting, counting, unlimited }
 
     var duration: WakeDuration
     var threshold: IdleThreshold
+    private(set) var preset: WakeDuration?
     private(set) var armedAt: TimeInterval?
     private(set) var lastPhysicalInputAt: TimeInterval?
     private(set) var countdownStartedAt: TimeInterval?
 
+    var interval: TimeInterval? { (preset ?? duration).interval }
+    var usesIdleCountdown: Bool { preset == nil && duration.interval != nil }
+
     var phase: Phase {
         guard armedAt != nil else { return .off }
-        if duration.interval == nil { return .unlimited }
+        if interval == nil { return .unlimited }
         return countdownStartedAt == nil ? .waiting : .counting
     }
 
-    mutating func arm(at uptime: TimeInterval) {
+    mutating func arm(at uptime: TimeInterval, preset: WakeDuration? = nil) {
+        self.preset = preset
         armedAt = uptime
         lastPhysicalInputAt = uptime
-        countdownStartedAt = nil
+        countdownStartedAt = preset?.interval == nil ? nil : uptime
     }
 
     mutating func disarm() {
+        preset = nil
         armedAt = nil
         lastPhysicalInputAt = nil
         countdownStartedAt = nil
@@ -52,7 +58,7 @@ struct IdleWakeTimer {
 
     /// Returns true when physical input cancels an active countdown.
     @discardableResult mutating func recordPhysicalInput(at uptime: TimeInterval) -> Bool {
-        guard let armedAt, uptime >= armedAt,
+        guard preset == nil, let armedAt, uptime >= armedAt,
               uptime >= (lastPhysicalInputAt ?? armedAt) else { return false }
         let wasCounting = countdownStartedAt != nil
         lastPhysicalInputAt = uptime
@@ -60,31 +66,32 @@ struct IdleWakeTimer {
         return wasCounting
     }
 
-    /// Returns true once the selected duration has elapsed since the idle threshold.
+    /// Returns true once the current countdown has elapsed.
     mutating func tick(at uptime: TimeInterval) -> Bool {
-        guard let armedAt, let duration = duration.interval else { return false }
+        guard let armedAt, let interval else { return false }
         if countdownStartedAt == nil {
             let lastInput = max(armedAt, lastPhysicalInputAt ?? armedAt)
             guard uptime - lastInput >= threshold.interval else { return false }
             countdownStartedAt = lastInput + threshold.interval
         }
-        return uptime - countdownStartedAt! >= duration
+        return uptime - countdownStartedAt! >= interval
     }
 
     mutating func setDuration(_ value: WakeDuration, at uptime: TimeInterval) {
         duration = value
+        guard preset == nil else { return }
         if countdownStartedAt != nil { countdownStartedAt = value.interval == nil ? nil : uptime }
     }
 
     mutating func setThreshold(_ value: IdleThreshold) { threshold = value }
 
     mutating func resumeCountdown(remaining: TimeInterval, at uptime: TimeInterval) {
-        guard armedAt != nil, let duration = duration.interval else { return }
+        guard preset == nil, armedAt != nil, let duration = duration.interval else { return }
         countdownStartedAt = uptime - max(0, duration - max(0, remaining))
     }
 
     func remaining(at uptime: TimeInterval) -> TimeInterval? {
-        guard let duration = duration.interval, let countdownStartedAt else { return nil }
-        return max(0, duration - (uptime - countdownStartedAt))
+        guard let interval, let countdownStartedAt else { return nil }
+        return max(0, interval - (uptime - countdownStartedAt))
     }
 }

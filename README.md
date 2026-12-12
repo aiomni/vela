@@ -62,7 +62,9 @@ Choose a mode from the toolbar or **Keep-awake mode** in the menu bar:
 | Allow display sleep, keep system running | A task should continue while the screen sleeps. |
 | Keep running with lid closed | A Mac laptop should continue working with its lid closed; administrator approval is required. |
 
-Set the duration and optional inactivity countdown in **Settings → Awake**. The default shortcut is **⌃⌥⌘K**; change it or assign more actions in **Settings → Shortcuts**. Manual keep-awake does not resume after relaunch.
+Click the Vela icon in the menu bar or right-click the companion. Under **Keep awake for**, choose **30 minutes**, **1, 2, 4, 8, 14, or 24 hours**, or **Indefinitely**. Manual keep-awake starts immediately in the current mode. Choosing a duration again restarts the timer. Keyboard and mouse activity won’t reset it.
+
+Your choice applies only to this session. The power button still uses the duration and idle countdown saved in **Settings → Awake**. The default shortcut is **⌃⌥⌘K**. You can change it or assign more actions in **Settings → Shortcuts**. Manual keep-awake does not resume after relaunch.
 
 In **Settings → Shortcuts → Hot corners**, choose **Disconnect physical displays** for any unused corner. Each corner defaults to **None** and applies to every display. Pause in the corner for half a second to start the countdown. Move outside the 24 × 24 point corner area to cancel the countdown or wake the displays using your selected recovery mode. Dragging skips activation. macOS assignments take priority.
 

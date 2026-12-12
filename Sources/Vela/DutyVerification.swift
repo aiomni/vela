@@ -1,5 +1,5 @@
 import VelaLocalization
-import Foundation
+import AppKit
 import IOKit.pwr_mgt
 import LidServiceShared
 
@@ -231,4 +231,56 @@ private func verifyKeepAwakeControls() throws {
     precondition(delegate.duty.source == .off)
     check(manual: false, agent: false, awake: false)
     print("PASS: Agent activity and grace keep the Mac awake with only Agent highlighted; manual keep-awake takes over on click")
+
+    let menus = [delegate.durationItem, delegate.petDurationItem].map { item in
+        verifyDurationMenuLabels(item)
+        return item.submenu!
+    }
+    let presets = [30, 60, 120, 240, 480, 840, 1440].map(WakeDuration.minutes) + [.unlimited]
+    for menu in menus {
+        precondition(menu.items.compactMap { $0.representedObject as? WakeDuration } == presets)
+        precondition(menu.items.allSatisfy { $0.state == .off })
+    }
+    delegate.setWakeDuration(.minutes(17))
+    for (index, preset) in presets.enumerated() {
+        let previous = delegate.power.assertion
+        menus[index % 2].performActionForItem(at: index)
+        check(manual: true, agent: false, awake: true)
+        precondition(delegate.power.mode == .system && (previous == nil || delegate.power.assertion == previous))
+        precondition(!delegate.physicalInput.isRunning && WakeDuration.load(from: defaults) == .minutes(17))
+        for menu in menus {
+            precondition(menu.items.filter { $0.state == .on } == [menu.items[index]])
+        }
+        let start = delegate.idleTimer.armedAt!
+        precondition(!delegate.idleTimer.recordPhysicalInput(at: start + 10))
+        precondition(delegate.idleTimer.remaining(at: start) == preset.interval)
+        if let interval = preset.interval {
+            precondition(abs(delegate.wakeDeadline!.timeIntervalSinceNow - interval) < 2)
+        } else {
+            precondition(delegate.wakeDeadline == nil && delegate.idleTimer.phase == .unlimited)
+            delegate.refreshWakeCountdown(uptime: start + 90_000)
+            precondition(delegate.power.isActuallyHeld())
+        }
+    }
+    menus[1].performActionForItem(at: 0)
+    let start = delegate.idleTimer.armedAt!
+    delegate.setWakeDuration(.minutes(12))
+    delegate.setIdleThreshold(IdleThreshold(minutes: 7))
+    precondition(delegate.idleTimer.countdownStartedAt == start && !delegate.physicalInput.isRunning)
+    delegate.refreshWakeCountdown(uptime: start + 1799)
+    precondition(delegate.power.isActuallyHeld())
+    delegate.refreshWakeCountdown(uptime: start + 1800)
+    check(manual: false, agent: false, awake: false)
+    precondition(delegate.wakeDeadline == nil && delegate.idleTimer.preset == nil)
+    precondition(menus.allSatisfy { $0.items.allSatisfy { $0.state == .off } })
+    precondition(delegate.idleTimer.interval == 12 * 60 && delegate.idleTimer.threshold.minutes == 7)
+    print("PASS: both duration menus start and retime manual keep-awake, preserve defaults and expire on schedule")
+}
+
+@MainActor
+func verifyDurationMenuLabels(_ item: NSMenuItem) {
+    precondition(item.title == L("Keep awake for"))
+    let labels = item.submenu!.items.map(\.title)
+    precondition(labels == [L("{0} minutes", "30"), L("1 hour"), L("{0} hours", "2"), L("{0} hours", "4"),
+                            L("{0} hours", "8"), L("{0} hours", "14"), L("{0} hours", "24"), L("Indefinitely")])
 }
