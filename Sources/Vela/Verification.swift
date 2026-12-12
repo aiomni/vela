@@ -797,9 +797,10 @@ func verifyVela() throws {
     }!
     precondition(lidMenu.isEnabled)
     precondition(delegate.watchSettings.view.window === delegate.settings.window)
+    precondition(delegate.pet.controlIconStyle == .line)
     precondition(delegate.pet.modeMenu.items.count == 3)
     precondition(delegate.pet.modeMenu.items.allSatisfy {
-        $0.image?.size == NSSize(width: 18, height: 18) && $0.image?.isTemplate == false
+        $0.image?.size == NSSize(width: 18, height: 18) && $0.image?.isTemplate == true
     })
     let modeWidth = delegate.pet.modePopover.contentSize.width
     precondition(modeWidth >= 250)
@@ -1048,20 +1049,11 @@ func verifyVela() throws {
     let lidIcon = delegate.pet.modeButton.image!
     delegate.pet.setKeepAwakeMode(.display)
     precondition(displayIcon !== systemIcon && systemIcon !== lidIcon && displayIcon !== lidIcon)
-    precondition(delegate.pet.powerButton.image?.size == NSSize(width: 24, height: 24))
-    precondition(delegate.pet.modeButton.image?.size == NSSize(width: 24, height: 24))
-    precondition(delegate.pet.agentButton.image?.size == NSSize(width: 24, height: 24))
-    precondition(delegate.pet.blackoutButton.image?.size == NSSize(width: 24, height: 24))
-    precondition(delegate.pet.settingsButton.image?.size == NSSize(width: 24, height: 24))
-    precondition(delegate.pet.powerButton.image?.isTemplate == true &&
-                 delegate.pet.agentButton.image?.isTemplate == true &&
-                 delegate.pet.modeButton.image?.isTemplate == false &&
-                 delegate.pet.blackoutButton.image?.isTemplate == false &&
-                 delegate.pet.settingsButton.image?.isTemplate == false)
     let inactivePowerIcon = delegate.pet.powerButton.image!
     let inactiveAgentIcon = delegate.pet.agentButton.image!
-    let icons = [delegate.pet.powerButton.image!, delegate.pet.agentButton.image!,
+    let icons = [inactivePowerIcon, inactiveAgentIcon,
                  displayIcon, systemIcon, lidIcon, delegate.pet.blackoutButton.image!, delegate.pet.settingsButton.image!]
+    precondition(icons.allSatisfy { $0.size == NSSize(width: 24, height: 24) && $0.isTemplate })
     if let path = ProcessInfo.processInfo.environment["VELA_CONTROL_ICON_PREVIEW"] {
         try exportControlIconPreview(icons, to: path)
     }
@@ -1089,7 +1081,7 @@ func verifyVela() throws {
     print("PASS: pet controls show delayed help after 3 seconds and use a robot Agent icon")
     delegate.pet.powerButton.performClick(nil)
     precondition(delegate.power.isEnabled && delegate.pet.powerButton.state == .on)
-    precondition(delegate.pet.powerButton.image?.isTemplate == false &&
+    precondition(delegate.pet.powerButton.image?.isTemplate == true &&
                  delegate.pet.powerButton.image !== inactivePowerIcon)
     precondition(delegate.pet.powerButton.contentTintColor == .controlAccentColor)
     precondition(NSColor(cgColor: delegate.pet.powerButton.layer!.backgroundColor!)!.alphaComponent > 0.2)
@@ -1192,7 +1184,7 @@ func verifyVela() throws {
     delegate.pet.agentButton.performClick(nil)
     precondition(delegate.duty.source == .agent && delegate.pet.agentButton.state == .on &&
                  delegate.pet.agentButton.image != nil)
-    precondition(delegate.pet.agentButton.image?.isTemplate == false &&
+    precondition(delegate.pet.agentButton.image?.isTemplate == true &&
                  delegate.pet.agentButton.image !== inactiveAgentIcon)
     precondition(delegate.pet.agentButton.contentTintColor == .controlAccentColor)
     precondition(NSColor(cgColor: delegate.pet.agentButton.layer!.backgroundColor!)!.alphaComponent > 0.2)
@@ -1447,8 +1439,8 @@ func verifyVela() throws {
     precondition(delegate.idleThreshold == .defaultValue && settings.idleField.stringValue == "4")
     precondition(delegate.hotKey.shortcuts == [.toggleKeepAwake: .initial] && delegate.pet.petSize == 48)
     precondition(delegate.pet.view.colorStyle == .radial && delegate.pet.view.palette == .rainbow)
-    precondition(delegate.pet.controlIconStyle == .spatial && defaults.object(forKey: PetControlIconStyle.preferenceKey) == nil)
-    precondition(settings.controlIconStylePopup.selectedItem?.representedObject as? String == PetControlIconStyle.spatial.rawValue)
+    precondition(delegate.pet.controlIconStyle == .line && defaults.object(forKey: PetControlIconStyle.preferenceKey) == nil)
+    precondition(settings.controlIconStylePopup.selectedItem?.representedObject as? String == PetControlIconStyle.line.rawValue)
     precondition(delegate.pet.view.restColor == nil && delegate.pet.view.restPalette == nil &&
         delegate.pet.view.restColorMode == .solid && !delegate.pet.automaticShape)
     precondition(delegate.pet.view.moodOverride == nil && delegate.pet.panel.isVisible)

@@ -15,3 +15,7 @@ Run `swift Design/ControlIcons.swift .build/control-icons` and `diff -qr Sources
 The Vela debug build and native self-test passed. The icon tests cover switching, stored preferences, reset, menu synchronization, and the visible bounds of each icon including both off states. The largest to smallest bounding area ratio in each set was below 1.1. All six localization tests, 26 web tests, catalog checks and companion integrity checks passed.
 
 Offscreen AppKit checks covered all five styles in English and Simplified Chinese, light and dark appearances, 740- and 800-point settings widths, all three toolbar positions, and the disabled display action. WindowServer reported an occluded companion during the self-test, so live desktop rendering remains unverified.
+
+## Follow-up on 2026-12-12
+
+The default changed from Spatial to Outline for new preferences, unknown IDs and resets. Saved selections, including Spatial, still take precedence. The native self-test passed with the new default. Offscreen AppKit checks confirmed the initial and reset selections in both languages and appearances. The live companion window was still occluded.

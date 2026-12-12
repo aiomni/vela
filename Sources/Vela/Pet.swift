@@ -1229,7 +1229,7 @@ final class PetController {
         menuPosition = .below
         defaults.removeObject(forKey: "petMenuPosition")
         defaults.removeObject(forKey: PetControlIconStyle.preferenceKey)
-        controlIconStyle = .spatial
+        controlIconStyle = .defaultValue
         refreshControlIcons()
         edgeSnapEnabled = true
         dockedEdge = nil

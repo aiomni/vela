@@ -21,6 +21,7 @@ enum PetControlIconStyle: String, CaseIterable {
     case spatial, line, codex, duotone, pixel
 
     static let preferenceKey = "petControlIconStyle"
+    static let defaultValue: Self = .line
     static let toolbarSize: CGFloat = 24
 
     var title: String {
@@ -34,7 +35,7 @@ enum PetControlIconStyle: String, CaseIterable {
     }
 
     static func load(from defaults: UserDefaults) -> Self {
-        Self(rawValue: defaults.string(forKey: preferenceKey) ?? "") ?? .spatial
+        Self(rawValue: defaults.string(forKey: preferenceKey) ?? "") ?? .defaultValue
     }
 
     // Keep toolbar and menu sizes independent. NSImage.size and isTemplate are mutable.

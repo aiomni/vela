@@ -432,10 +432,10 @@ private func verifyShortcutRows(defaults: UserDefaults) {
 @MainActor
 private func verifyControlIconStyles(_ settings: SettingsController, pet: PetController, defaults: UserDefaults) {
     let picker = settings.controlIconStylePopup
-    precondition(pet.controlIconStyle == .spatial &&
+    precondition(pet.controlIconStyle == .line &&
                  picker.selectedItem?.representedObject as? String == pet.controlIconStyle.rawValue)
     defaults.set("unknown-style", forKey: PetControlIconStyle.preferenceKey)
-    precondition(PetControlIconStyle.load(from: defaults) == .spatial)
+    precondition(PetControlIconStyle.load(from: defaults) == .line)
     defaults.removeObject(forKey: PetControlIconStyle.preferenceKey)
     let surface = pet.modePopover.contentViewController!.view as! NSGlassEffectView
     let options = surface.contentView!.subviews.compactMap { $0 as? NSImageView }.filter { $0.frame.width == 18 }
@@ -451,7 +451,7 @@ private func verifyControlIconStyles(_ settings: SettingsController, pet: PetCon
         precondition(picker.sendAction(picker.action, to: picker.target))
         precondition(pet.controlIconStyle == style && pet.view.isAwake && pet.modeMenu.items[1].state == .on)
         precondition(pet.powerButton.state == (manual ? .on : .off) && pet.agentButton.state == (manual ? .off : .on))
-        if style != .spatial { precondition(defaults.string(forKey: PetControlIconStyle.preferenceKey) == style.rawValue) }
+        precondition(PetControlIconStyle.load(from: defaults) == style)
         let icons: [PetControlIcon] = [manual ? .power : .powerOff, manual ? .agentOff : .agent,
                                       .system, .blackout, .settings]
         for (button, icon) in zip(buttons, icons) {

@@ -36,7 +36,7 @@ Choose your language in **Settings → General → Language**. English is the de
 
 <img src="docs/assets/companion-menu.en.png" width="360" alt="Companion right-click menu with keep-awake, Settings, Expression, edge docking, and Hide companion">
 
-In **Settings → Appearance → Icon theme**, preview all seven icons and choose **Spatial** (default), **Outline**, **Codex**, **Duotone**, or **Pixel**. The toolbar and mode picker update immediately. Vela remembers your selection.
+In **Settings → Appearance → Icon theme**, preview all seven icons and choose **Spatial**, **Outline** (default), **Codex**, **Duotone**, or **Pixel**. The toolbar and mode picker update immediately. Vela remembers your selection.
 
 **Appearance** also controls the companion’s shape, size, colors, effects, and toolbar position (**Below**, **Left**, or **Right**). Turn off screen-edge snapping there if you prefer free placement.
 
