@@ -1065,13 +1065,15 @@ func verifyVela() throws {
     if let path = ProcessInfo.processInfo.environment["VELA_CONTROL_ICON_PREVIEW"] {
         try exportControlIconPreview(icons, to: path)
     }
-    let ink = icons
-        .map(iconInkSize)
-    precondition(ink.allSatisfy { $0.width >= 15 && $0.width <= 23 &&
-                                     $0.height >= 14 && $0.height <= 22 })
-    let inkAreas = ink.map { $0.width * $0.height }
-    precondition(inkAreas.max()! / inkAreas.min()! <= 1.1)
-    print("PASS: seven control icons preserve shape and balance visible area")
+    for style in PetControlIconStyle.allCases {
+        let variants = PetControlIcon.previewIcons + [.powerOff, .agentOff]
+        let ink = variants.map { iconInkSize(style.image($0)) }
+        precondition(ink.allSatisfy { $0.width >= 15 && $0.width <= 23 &&
+                                     $0.height >= 14 && $0.height <= 22 }, "Invalid icon size in \(style.rawValue)")
+        let inkAreas = ink.map { $0.width * $0.height }
+        precondition(inkAreas.max()! / inkAreas.min()! <= 1.1, "Unbalanced control icons in \(style.rawValue)")
+    }
+    print("PASS: all toolbar styles balance the seven control icons and both off states")
     delegate.pet.powerButton.mouseEntered(with: helpEvent)
     precondition(delegate.pet.powerButton.helpIsPending && !delegate.pet.powerButton.helpIsVisible)
     RunLoop.current.run(until: Date().addingTimeInterval(2.9))
@@ -1282,7 +1284,9 @@ func verifyVela() throws {
                      settings.blackoutRecoveryButton],
         .agent: [visualWatchSettings.grace, visualWatchSettings.activity, visualWatchSettings.battery, visualWatchSettings.agents],
         .shortcuts: ShortcutAction.allCases.compactMap { settings.shortcuts.recordButtons[$0] },
-        .appearance: [settings.appearancePicker.view, settings.sizeBar, settings.edgeSnapSwitch, settings.shapeButton, settings.moodButton, settings.paletteButton, settings.restPaletteButton]
+        .appearance: [settings.appearancePicker.view, settings.controlIconStylePopup, settings.controlIconPreview,
+                      settings.sizeBar, settings.edgeSnapSwitch, settings.shapeButton, settings.moodButton,
+                      settings.paletteButton, settings.restPaletteButton]
     ]
     let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
     let windowSizes = [NSSize(width: 740, height: 540), NSSize(width: 800, height: 620), NSSize(width: 1180, height: 720)]
@@ -1417,6 +1421,7 @@ func verifyVela() throws {
     settings.onReset = { try delegate.resetSettings() }
     delegate.setWakeDuration(.minutes(17))
     delegate.pet.resize(to: 256)
+    delegate.pet.setControlIconStyle(.pixel)
     delegate.pet.setColorStyle(.fade)
     delegate.pet.setCustomColor(.systemPink)
     delegate.pet.setRestColor(.systemGreen)
@@ -1442,6 +1447,8 @@ func verifyVela() throws {
     precondition(delegate.idleThreshold == .defaultValue && settings.idleField.stringValue == "4")
     precondition(delegate.hotKey.shortcuts == [.toggleKeepAwake: .initial] && delegate.pet.petSize == 48)
     precondition(delegate.pet.view.colorStyle == .radial && delegate.pet.view.palette == .rainbow)
+    precondition(delegate.pet.controlIconStyle == .spatial && defaults.object(forKey: PetControlIconStyle.preferenceKey) == nil)
+    precondition(settings.controlIconStylePopup.selectedItem?.representedObject as? String == PetControlIconStyle.spatial.rawValue)
     precondition(delegate.pet.view.restColor == nil && delegate.pet.view.restPalette == nil &&
         delegate.pet.view.restColorMode == .solid && !delegate.pet.automaticShape)
     precondition(delegate.pet.view.moodOverride == nil && delegate.pet.panel.isVisible)

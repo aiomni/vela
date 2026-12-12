@@ -796,6 +796,7 @@ final class PetController {
     let modePopover = NSPopover()
     private var modeOptionLabels: [NSTextField] = []
     private var modeOptionChecks: [NSImageView] = []
+    private var modeOptionIcons: [(mode: KeepAwakeMode, view: NSImageView)] = []
     private var modeLanguage: VelaLanguage?
     private var modeOutsideClickMonitor: Any?
     private var modeAppActivationObserver: NSObjectProtocol?
@@ -807,6 +808,7 @@ final class PetController {
     let controls = NSGlassEffectView()
     private var horizontalControlFrames: [(NSView, NSRect)] = []
     private(set) var menuPosition: PetMenuPosition
+    private(set) var controlIconStyle: PetControlIconStyle
     private var floatingCanvasOrigin = NSPoint.zero
     private var verticalControls = false
     private var menuPopoverEdge: NSRectEdge = .maxY
@@ -848,50 +850,32 @@ final class PetController {
     static let dockedEdgePreferenceKey = "petDockedEdge"
     static let edgeSnapDistance: CGFloat = 36
     private static let visibilityPreferenceKey = "petVisible"
-    private static let controlIconSize = NSSize(width: 24, height: 24)
     private static let controlsWidth: CGFloat = 182
-    private static func approvedIcon(_ name: String, template: Bool = false) -> NSImage {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "png",
-                                          subdirectory: "Assets/ControlIcons"),
-              let image = NSImage(contentsOf: url) else {
-            fatalError("Missing approved control icon: \(name)")
-        }
-        image.size = controlIconSize
-        image.isTemplate = template
-        return image
+
+    func setControlIconStyle(_ style: PetControlIconStyle) {
+        guard style != controlIconStyle else { return }
+        controlIconStyle = style
+        defaults.set(style.rawValue, forKey: PetControlIconStyle.preferenceKey)
+        refreshControlIcons()
     }
 
-    // The full-color discs are opaque. Use cutouts for AppKit's tinted off states.
-    private static let powerIcon = approvedIcon("power")
-    private static let powerInactiveIcon = approvedIcon("power-off", template: true)
-    private static let robotIcon = approvedIcon("agent")
-    private static let robotInactiveIcon = approvedIcon("agent-off", template: true)
-    private static let displayModeIcon = approvedIcon("display")
-    private static let systemModeIcon = approvedIcon("system")
-    private static let lidModeIcon = approvedIcon("lid")
-    private static let blackoutIcon = approvedIcon("blackout")
-    private static let settingsIcon = approvedIcon("settings")
-
-    private static func icon(for mode: KeepAwakeMode) -> NSImage {
-        switch mode {
-        case .display: displayModeIcon
-        case .system: systemModeIcon
-        case .lid: lidModeIcon
+    private func refreshControlIcons() {
+        powerButton.image = controlIconStyle.image(powerButton.state == .on ? .power : .powerOff)
+        agentButton.image = controlIconStyle.image(agentButton.state == .on ? .agent : .agentOff)
+        blackoutButton.image = controlIconStyle.image(.blackout)
+        settingsButton.image = controlIconStyle.image(.settings)
+        for (item, option) in zip(modeMenu.items, modeOptionIcons) {
+            let icon = PetControlIcon(mode: option.mode)
+            let image = controlIconStyle.image(icon, size: 18)
+            item.image = image
+            option.view.image = image
+            if item.state == .on { modeButton.image = controlIconStyle.image(icon) }
         }
-    }
-
-    private static func menuIcon(for mode: KeepAwakeMode) -> NSImage {
-        let source = icon(for: mode)
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { bounds in
-            source.draw(in: bounds)
-            return true
-        }
-        image.isTemplate = false
-        return image
     }
 
     init(defaults: UserDefaults = .standard) throws {
         self.defaults = defaults
+        controlIconStyle = PetControlIconStyle.load(from: defaults)
         menuPosition = PetMenuPosition(rawValue: defaults.string(forKey: "petMenuPosition") ?? "") ?? .below
         automaticShape = defaults.bool(forKey: "petShapeAuto")
         edgeSnapEnabled = defaults.object(forKey: Self.edgeSnapPreferenceKey) as? Bool ?? true
@@ -919,11 +903,10 @@ final class PetController {
         controls.enableInteractiveEffectIfAvailable()
         let bar = NSView(frame: NSRect(x: 0, y: 0, width: Self.controlsWidth, height: 30))
         powerButton.frame = NSRect(x: 6, y: 3, width: 28, height: 24)
-        powerButton.image = Self.powerInactiveIcon
         powerButton.imagePosition = .imageOnly
         powerButton.isBordered = false
         powerButton.wantsLayer = true
-        powerButton.layer?.cornerRadius = Self.controlIconSize.height / 2
+        powerButton.layer?.cornerRadius = PetControlIconStyle.toolbarSize / 2
         powerButton.setButtonType(.pushOnPushOff)
         powerButton.target = self
         powerButton.action = #selector(togglePower)
@@ -932,7 +915,6 @@ final class PetController {
         powerDivider.boxType = .separator
         bar.addSubview(powerDivider)
         modeButton.frame = NSRect(x: 77, y: 3, width: 28, height: 24)
-        modeButton.image = Self.displayModeIcon
         modeButton.imagePosition = .imageOnly
         modeButton.imageScaling = .scaleProportionallyDown
         modeButton.isBordered = false
@@ -940,19 +922,10 @@ final class PetController {
         modeButton.target = self
         modeButton.action = #selector(showModeMenu)
         bar.addSubview(modeButton)
-        for (title, mode) in [(L("Keep display awake"), KeepAwakeMode.display),
-                              (L("Allow display sleep, keep system running"), .system),
-                              (L("Keep running with lid closed"), .lid)] {
-            let item = NSMenuItem(title: title, action: #selector(selectMode(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            item.image = Self.menuIcon(for: mode)
-            modeMenu.addItem(item)
-        }
-        let options: [(String, String, KeepAwakeMode, CGFloat, CGFloat)] = [
-            (L("Keep display awake"), L("Keep display awake"), .display, 80, 32),
-            (L("Allow display sleep, keep system running"), L("Allow display sleep, keep system running"), .system, 44, 32),
-            (L("Keep running with lid closed"), L("Keep running with lid closed"), .lid, 8, 32)
+        let options: [(String, KeepAwakeMode, CGFloat)] = [
+            (L("Keep display awake"), .display, 80),
+            (L("Allow display sleep, keep system running"), .system, 44),
+            (L("Keep running with lid closed"), .lid, 8)
         ]
         let popoverView = NSGlassEffectView(frame: NSRect(x: 0, y: 0, width: 250, height: 120))
         popoverView.cornerRadius = 22
@@ -961,7 +934,13 @@ final class PetController {
         let popoverContent = NSView(frame: popoverView.bounds)
         popoverView.contentView = popoverContent
         for (index, option) in options.enumerated() {
-            let (title, visibleTitle, mode, y, height) = option
+            let (title, mode, y) = option
+            let height: CGFloat = 32
+            let item = NSMenuItem(title: title, action: #selector(selectMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            modeMenu.addItem(item)
+
             let check = NSImageView(frame: NSRect(x: 9, y: y + (height - 14) / 2, width: 14, height: 14))
             check.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
             check.contentTintColor = .labelColor
@@ -971,12 +950,12 @@ final class PetController {
 
             let icon = NSImageView(frame: NSRect(x: 31, y: y + (height - 18) / 2,
                                                  width: 18, height: 18))
-            icon.image = Self.menuIcon(for: mode)
+            modeOptionIcons.append((mode, icon))
             icon.contentTintColor = .labelColor
             icon.imageScaling = .scaleProportionallyDown
             popoverContent.addSubview(icon)
 
-            let label = NSTextField(labelWithString: visibleTitle)
+            let label = NSTextField(labelWithString: title)
             label.frame = NSRect(x: 52, y: y + (height - 18) / 2,
                                  width: 190, height: 18)
             label.font = .systemFont(ofSize: 13)
@@ -1015,11 +994,10 @@ final class PetController {
         divider.boxType = .separator
         bar.addSubview(divider)
         agentButton.frame = NSRect(x: 41, y: 3, width: 28, height: 24)
-        agentButton.image = Self.robotInactiveIcon
         agentButton.imagePosition = .imageOnly
         agentButton.isBordered = false
         agentButton.wantsLayer = true
-        agentButton.layer?.cornerRadius = Self.controlIconSize.height / 2
+        agentButton.layer?.cornerRadius = PetControlIconStyle.toolbarSize / 2
         agentButton.setButtonType(.pushOnPushOff)
         agentButton.target = self
         agentButton.action = #selector(toggleAgentWatch)
@@ -1028,10 +1006,10 @@ final class PetController {
         agentDivider.boxType = .separator
         bar.addSubview(agentDivider)
         blackoutButton.frame = NSRect(x: 114, y: 3, width: 28, height: 24)
-        blackoutButton.image = Self.blackoutIcon
         blackoutButton.imagePosition = .imageOnly
         blackoutButton.imageScaling = .scaleProportionallyDown
         blackoutButton.isBordered = false
+        blackoutButton.contentTintColor = .labelColor
         blackoutButton.target = self
         blackoutButton.action = #selector(beginBlackout)
         bar.addSubview(blackoutButton)
@@ -1039,11 +1017,9 @@ final class PetController {
         blackoutDivider.boxType = .separator
         bar.addSubview(blackoutDivider)
         settingsButton.frame = NSRect(x: 150, y: 3, width: 28, height: 24)
-        settingsButton.image = Self.settingsIcon
         settingsButton.imagePosition = .imageOnly
         settingsButton.isBordered = false
         settingsButton.contentTintColor = .labelColor
-        settingsButton.image?.size = Self.controlIconSize
         settingsButton.imageScaling = .scaleProportionallyDown
         settingsButton.helpText = L("Open Settings")
         settingsButton.setAccessibilityLabel(L("Open Settings"))
@@ -1094,6 +1070,7 @@ final class PetController {
         setKeepAwakeState(manual: false, holdingAssertion: false)
         setKeepAwakeMode(.display)
         setAgentWatchEnabled(false)
+        refreshControlIcons()
         view.colorStyle = ColorTransitionStyle(rawValue: defaults.string(forKey: "colorStyle") ?? "") ?? .radial
         view.palette = PetPalette(rawValue: defaults.string(forKey: "petPalette") ?? "") ?? .rainbow
         view.restPalette = PetPalette(rawValue: defaults.string(forKey: "petRestPalette") ?? "")
@@ -1251,6 +1228,9 @@ final class PetController {
         dockAnimationStartedAt = nil
         menuPosition = .below
         defaults.removeObject(forKey: "petMenuPosition")
+        defaults.removeObject(forKey: PetControlIconStyle.preferenceKey)
+        controlIconStyle = .spatial
+        refreshControlIcons()
         edgeSnapEnabled = true
         dockedEdge = nil
         dockCollapseProgress = 0
@@ -1284,8 +1264,7 @@ final class PetController {
 
     func setKeepAwakeState(manual: Bool, holdingAssertion: Bool) {
         powerButton.state = manual ? .on : .off
-        powerButton.image = manual ? Self.powerIcon : Self.powerInactiveIcon
-        powerButton.image?.size = Self.controlIconSize
+        powerButton.image = controlIconStyle.image(manual ? .power : .powerOff)
         powerButton.imageScaling = .scaleProportionallyDown
         powerButton.contentTintColor = manual ? .controlAccentColor : .secondaryLabelColor
         powerButton.layer?.backgroundColor = manual
@@ -1298,7 +1277,7 @@ final class PetController {
 
     func setKeepAwakeMode(_ mode: KeepAwakeMode) {
         refreshLocalization()
-        modeButton.image = Self.icon(for: mode)
+        modeButton.image = controlIconStyle.image(PetControlIcon(mode: mode))
         for item in modeMenu.items {
             item.state = item.representedObject as? String == mode.rawValue ? .on : .off
         }
@@ -1336,8 +1315,7 @@ final class PetController {
 
     func setAgentWatchEnabled(_ enabled: Bool) {
         agentButton.state = enabled ? .on : .off
-        agentButton.image = enabled ? Self.robotIcon : Self.robotInactiveIcon
-        agentButton.image?.size = Self.controlIconSize
+        agentButton.image = controlIconStyle.image(enabled ? .agent : .agentOff)
         agentButton.imageScaling = .scaleProportionallyDown
         agentButton.contentTintColor = enabled ? .controlAccentColor : .secondaryLabelColor
         agentButton.layer?.backgroundColor = enabled

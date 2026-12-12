@@ -28,6 +28,9 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
     private let privacyIdleButtons = Dictionary(uniqueKeysWithValues: PrivacyScreenPowerSource.allCases.map { ($0, NSPopUpButton()) })
     let sizeBar = PetSizeProgressBar()
     let menuPositionPicker = NSPopUpButton()
+    let controlIconStylePopup = NSPopUpButton()
+    let controlIconPreview = NSStackView()
+    private static let controlIconPreviewSize: CGFloat = 20
     let edgeSnapSwitch = SettingsStyle.compactSwitch()
     let loginButton = SettingsStyle.compactSwitch()
     let loginHint = NSTextField(wrappingLabelWithString: "")
@@ -146,6 +149,25 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         }
         menuPositionPicker.target = self
         menuPositionPicker.action = #selector(changeMenuPosition)
+        for style in PetControlIconStyle.allCases {
+            controlIconStylePopup.addItem(withTitle: style.title)
+            controlIconStylePopup.lastItem?.representedObject = style.rawValue
+            controlIconStylePopup.lastItem?.image = style.image(.agent, size: 18)
+        }
+        controlIconStylePopup.target = self
+        controlIconStylePopup.action = #selector(changeControlIconStyle)
+        controlIconPreview.spacing = 4
+        for _ in PetControlIcon.previewIcons {
+            let icon = NSImageView()
+            icon.contentTintColor = .labelColor
+            icon.setAccessibilityElement(false)
+            icon.widthAnchor.constraint(equalToConstant: Self.controlIconPreviewSize).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: Self.controlIconPreviewSize).isActive = true
+            controlIconPreview.addArrangedSubview(icon)
+        }
+        let iconStyleControls = NSStackView(views: [controlIconPreview, controlIconStylePopup])
+        iconStyleControls.alignment = .centerY
+        iconStyleControls.spacing = 12
         edgeSnapSwitch.target = self
         edgeSnapSwitch.action = #selector(toggleEdgeSnap)
         shapeButton.target = self; shapeButton.action = #selector(showShapePicker)
@@ -239,6 +261,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
             SettingsStyle.heading(L("Companion")),
             SettingsStyle.group([SettingsStyle.row(L("Shape"), shapeButton), SettingsStyle.row(L("Expression"), moodButton),
                                  SettingsStyle.row(L("Companion menu position"), menuPositionPicker),
+                                 SettingsStyle.row(L("Icon theme"), iconStyleControls),
                                  SettingsStyle.row(L("Snap to screen edges"), edgeSnapSwitch),
                                  SettingsStyle.block([sizeBar])]),
             SettingsStyle.heading(L("Colors")),
@@ -292,6 +315,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         sizeBar.size = pet.petSize
         sizeBar.setAccessibilityLabel(L("Companion size {0} pt. Drag or use arrow keys to adjust", "\(Int(pet.petSize))"))
         refreshMenuPosition()
+        refreshControlIconStyle()
         refreshEdgeSnap()
         refreshShape()
         moodButton.title = pet.view.moodOverride.flatMap { id in PetAnimation.catalog.first { $0.id == id }?.title } ?? L("Automatic")
@@ -312,6 +336,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         if case .minutes(let minutes) = wakeDuration { durationValueLabel.stringValue = Self.durationLabel(minutes) }
         else { durationValueLabel.stringValue = L("Unlimited") }
         refreshMenuPosition()
+        refreshControlIconStyle()
         refreshEdgeSnap()
         refreshShape()
         moodButton.title = pet.view.moodOverride.flatMap { id in PetAnimation.catalog.first { $0.id == id }?.title } ?? L("Automatic")
@@ -674,6 +699,26 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         guard let value = menuPositionPicker.selectedItem?.representedObject as? String,
               let position = PetMenuPosition(rawValue: value) else { return }
         pet.setMenuPosition(position)
+    }
+
+    private func refreshControlIconStyle() {
+        let selected = pet.controlIconStyle
+        controlIconStylePopup.setAccessibilityLabel(L("Icon theme"))
+        for item in controlIconStylePopup.itemArray {
+            guard let raw = item.representedObject as? String, let style = PetControlIconStyle(rawValue: raw) else { continue }
+            item.title = style.title
+            if style == selected { controlIconStylePopup.select(item) }
+        }
+        for (icon, view) in zip(PetControlIcon.previewIcons, controlIconPreview.arrangedSubviews) {
+            (view as? NSImageView)?.image = selected.image(icon, size: Self.controlIconPreviewSize)
+        }
+    }
+
+    @objc private func changeControlIconStyle() {
+        guard let raw = controlIconStylePopup.selectedItem?.representedObject as? String,
+              let style = PetControlIconStyle(rawValue: raw) else { return }
+        pet.setControlIconStyle(style)
+        refreshControlIconStyle()
     }
 
     func refreshEdgeSnap() {

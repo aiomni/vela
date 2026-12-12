@@ -430,6 +430,52 @@ private func verifyShortcutRows(defaults: UserDefaults) {
 }
 
 @MainActor
+private func verifyControlIconStyles(_ settings: SettingsController, pet: PetController, defaults: UserDefaults) {
+    let picker = settings.controlIconStylePopup
+    precondition(pet.controlIconStyle == .spatial &&
+                 picker.selectedItem?.representedObject as? String == pet.controlIconStyle.rawValue)
+    defaults.set("unknown-style", forKey: PetControlIconStyle.preferenceKey)
+    precondition(PetControlIconStyle.load(from: defaults) == .spatial)
+    defaults.removeObject(forKey: PetControlIconStyle.preferenceKey)
+    let surface = pet.modePopover.contentViewController!.view as! NSGlassEffectView
+    let options = surface.contentView!.subviews.compactMap { $0 as? NSImageView }.filter { $0.frame.width == 18 }
+    let modes: [PetControlIcon] = [.display, .system, .lid]
+    let buttons = [pet.powerButton, pet.agentButton, pet.modeButton, pet.blackoutButton, pet.settingsButton]
+    precondition(pet.modeMenu.items.count == modes.count && options.count == modes.count)
+    pet.setKeepAwakeMode(.system)
+    for (index, style) in PetControlIconStyle.allCases.enumerated() {
+        let manual = index.isMultiple(of: 2)
+        pet.setKeepAwakeState(manual: manual, holdingAssertion: true)
+        pet.setAgentWatchEnabled(!manual)
+        picker.selectItem(at: picker.indexOfItem(withRepresentedObject: style.rawValue))
+        precondition(picker.sendAction(picker.action, to: picker.target))
+        precondition(pet.controlIconStyle == style && pet.view.isAwake && pet.modeMenu.items[1].state == .on)
+        precondition(pet.powerButton.state == (manual ? .on : .off) && pet.agentButton.state == (manual ? .off : .on))
+        if style != .spatial { precondition(defaults.string(forKey: PetControlIconStyle.preferenceKey) == style.rawValue) }
+        let icons: [PetControlIcon] = [manual ? .power : .powerOff, manual ? .agentOff : .agent,
+                                      .system, .blackout, .settings]
+        for (button, icon) in zip(buttons, icons) {
+            precondition(button.image === style.image(icon) && button.image?.size == NSSize(width: 24, height: 24))
+            precondition(button.image?.isTemplate == (style == .line || icon == .powerOff || icon == .agentOff))
+        }
+        for (index, icon) in modes.enumerated() {
+            let image = style.image(icon, size: 18)
+            precondition(image.size == NSSize(width: 18, height: 18) && image.isTemplate == (style == .line))
+            precondition(pet.modeMenu.items[index].image === image && options[index].image === image)
+        }
+        let previews = settings.controlIconPreview.arrangedSubviews.compactMap { $0 as? NSImageView }
+        precondition(previews.count == 7)
+        for (preview, icon) in zip(previews, PetControlIcon.previewIcons) {
+            precondition(preview.image === style.image(icon, size: 20))
+        }
+    }
+    pet.setKeepAwakeState(manual: false, holdingAssertion: false)
+    pet.setAgentWatchEnabled(false)
+    pet.setKeepAwakeMode(.display)
+    print("PASS: companion icon styles update the preview, toolbar and mode picker without changing active states")
+}
+
+@MainActor
 private func verifyEdgeDocking() {
     let suite = "Vela.edgeDock.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
@@ -550,11 +596,16 @@ private func verifyEdgeDocking() {
                                       remoteSettings: RemoteSettingsController(files: .init(directory: remoteDirectory)),
                                       appearanceDefaults: defaults)
     defer { settings.window.close() }
+    verifyControlIconStyles(settings, pet: pet, defaults: defaults)
+    let selectedStyle = pet.controlIconStyle
     let savedLanguage = Localization.language
     defer { Localization.setLanguage(savedLanguage) }
     for language in VelaLanguage.allCases {
         Localization.setLanguage(language)
         settings.refreshLocalizedState()
+        precondition(settings.controlIconStylePopup.accessibilityLabel() == L("Icon theme"))
+        precondition(settings.controlIconStylePopup.itemTitles == PetControlIconStyle.allCases.map(\.title))
+        precondition(settings.controlIconStylePopup.selectedItem?.representedObject as? String == selectedStyle.rawValue)
         settings.window.setContentSize(NSSize(width: 740, height: 540))
         settings.navigationController.select(.appearance)
         settings.window.contentView!.layoutSubtreeIfNeeded()
@@ -597,6 +648,7 @@ private func verifyEdgeDocking() {
     }
     let restored = try! PetController(defaults: defaults)
     precondition(restored.menuPosition == .right)
+    precondition(restored.controlIconStyle == selectedStyle && restored.modeButton.image === selectedStyle.image(.display))
     restored.hide()
     precondition(settings.edgeSnapSwitch.state == .on)
     pet.dock(to: .left, suppressHoverAt: nil)
