@@ -6,6 +6,8 @@ umask 077
 : "${VELA_BUILD_NUMBER:?Set VELA_BUILD_NUMBER}"
 [[ "$(uname -m)" == arm64 ]] || { print -u2 'CI packaging currently supports arm64 only.'; exit 1; }
 mode=unsigned
+export VELA_RELEASE_TAG="${VELA_RELEASE_TAG:-v$VELA_VERSION}"
+release_channel="$(python3 scripts/release-metadata.py --bundle-channel)"
 ci_keychain=''
 ci_certificate=''
 cleanup() {
@@ -49,6 +51,8 @@ for app in "$bundle" "$bundle/Contents/Applications/VelaConnect.app"; do
     plutil -lint "$app/Contents/Info.plist"
     [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$VELA_VERSION" ]]
     [[ "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" == "$VELA_BUILD_NUMBER" ]]
+    [[ "$(plutil -extract VelaReleaseTag raw -o - "$app/Contents/Info.plist")" == "$VELA_RELEASE_TAG" ]]
+    [[ "$(plutil -extract VelaReleaseChannel raw -o - "$app/Contents/Info.plist")" == "$release_channel" ]]
 done
 rm -rf .build/ci-release
 mkdir -p .build/ci-release
@@ -69,7 +73,7 @@ PY
     shasum -a 256 "$archive" "$disk_image" > SHA256SUMS
 )
 cat > .build/ci-release/release-notes.md <<EOF
-Vela ${VELA_VERSION} for Apple Silicon (arm64), macOS 26 or later.
+Vela ${VELA_RELEASE_TAG} for Apple Silicon (arm64), macOS 26 or later.
 
 - Includes the Vela Connect controller.
 - Open the DMG and drag Vela to Applications, or extract the ZIP.

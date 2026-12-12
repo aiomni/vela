@@ -8,6 +8,12 @@ ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "Sources/RemoteServer/Web"
 TESTS = ROOT / "Tests/WebClient"
 
+class FixtureServer(ThreadingHTTPServer):
+    # A cold browser can open more sockets than Python's default backlog
+    # while fetching the deferred scripts, stylesheet and fixture together.
+    request_queue_size = 64
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -26,6 +32,7 @@ class Handler(BaseHTTPRequestHandler):
             "/locales/zh-Hans.json": (WEB / "locales/zh-Hans.json", "application/json"),
             "/fixture.js": (TESTS / "mock-session.js", "text/javascript"),
             "/session-tests.js": (TESTS / "private-session.browser.js", "text/javascript"),
+            "/reconnect-tests.js": (TESTS / "reconnect.browser.js", "text/javascript"),
             "/codec-tests.js": (TESTS / "codec-fallback.browser.js", "text/javascript"),
             "/zoom-tests.js": (TESTS / "zoom.browser.js", "text/javascript"),
             "/pinch-tests.js": (TESTS / "pinch.browser.js", "text/javascript"),
@@ -55,4 +62,4 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8769)
     args = parser.parse_args()
     print(f"Vela mock client: http://127.0.0.1:{args.port}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    FixtureServer(("127.0.0.1", args.port), Handler).serve_forever()

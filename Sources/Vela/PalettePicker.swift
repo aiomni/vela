@@ -123,7 +123,7 @@ final class PalettePickerController: NSViewController, NSPopoverDelegate {
         right.orientation = .vertical
         right.alignment = .leading
         right.spacing = 10
-        let colorTitle = NSTextField(labelWithString: L("Color"))
+        let colorTitle = LocalizationUI.label("Color")
         colorTitle.font = .boldSystemFont(ofSize: 12)
         right.addArrangedSubview(colorTitle)
         targetControl.selectedSegment = 0
@@ -239,6 +239,8 @@ final class PalettePickerController: NSViewController, NSPopoverDelegate {
         for button in effectButtons { button.state = PetPalette.selectable[button.tag] == selectedPalette ? .on : .off }
         for button in inkButtons {
             let palette = PetPalette.inkSelectable[button.tag]
+            button.toolTip = palette.title
+            button.setAccessibilityLabel(L("Color: {0}", palette.title))
             button.layer?.borderWidth = selectedPalette == palette ? 3 : 1
             button.layer?.borderColor = selectedPalette == palette ? NSColor.controlAccentColor.cgColor : NSColor.separatorColor.cgColor
         }

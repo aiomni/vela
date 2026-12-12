@@ -125,6 +125,17 @@ func verifySettingsControls() {
 
     pet.showIfPreferred()
     precondition(pet.panel.isVisible)
+    let animationTime = pet.view.animationTime
+    pet.updateFrameTimer(for: [])
+    precondition(!pet.frameTimerActive)
+    pet.updateFrameTimer(for: .visible)
+    precondition(pet.frameTimerActive == !pet.view.reduceMotion && pet.view.animationTime >= animationTime)
+    pet.setSleeping(true)
+    pet.updateFrameTimer(for: .visible)
+    precondition(!pet.frameTimerActive)
+    pet.setSleeping(false)
+    pet.updateFrameTimer(for: pet.panel.occlusionState)
+    print("PASS: synthetic occlusion stops the frame timer and respects sleep and reduced motion on return")
     pet.container.setControlsVisible(true)
     pet.modeButton.mouseEntered(with: enter)
     let initialHelp = pet.modeButton.helpText
@@ -599,9 +610,16 @@ private func verifyEdgeDocking() {
     verifyControlIconStyles(settings, pet: pet, defaults: defaults)
     let selectedStyle = pet.controlIconStyle
     let savedLanguage = Localization.language
-    defer { Localization.setLanguage(savedLanguage) }
-    for language in VelaLanguage.allCases {
-        Localization.setLanguage(language)
+    let previewLanguage = PreviewLanguage()
+    let color = LocalizationUI.label("Color")
+    let colors = SettingsStyle.heading("Colors")
+    for language in [VelaLanguage.english, .simplifiedChinese, .english] {
+        previewLanguage.select(language)
+        precondition(Localization.language == language)
+        LocalizationUI.refresh(color)
+        LocalizationUI.refresh(colors)
+        precondition(color.stringValue == L("Color"))
+        precondition((colors.subviews.first as? NSTextField)?.stringValue == L("Colors"))
         settings.refreshLocalizedState()
         precondition(settings.controlIconStylePopup.accessibilityLabel() == L("Icon theme"))
         precondition(settings.controlIconStylePopup.itemTitles == PetControlIconStyle.allCases.map(\.title))
@@ -615,6 +633,10 @@ private func verifyEdgeDocking() {
         let frame = settings.edgeSnapSwitch.convert(settings.edgeSnapSwitch.bounds, to: document)
         precondition(frame.width > 0 && frame.minX >= groups.minX && frame.maxX <= groups.maxX + 1)
     }
+    previewLanguage.restore()
+    precondition(Localization.language == savedLanguage)
+    settings.refreshLocalizedState()
+    print("PASS: process-only language changes preserve both color labels and restore the initial language")
     pet.undockFromEdge()
     func verifySideGap(menuOnLeft: Bool) {
         let body = visibleBody().rect
@@ -705,6 +727,16 @@ private func verifyRemoteAddresses() throws {
     let files = RemoteFiles(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     defer { try? FileManager.default.removeItem(at: files.directory) }
     let controller = RemoteSettingsController(files: files)
+    for page in SettingsPage.allCases {
+        for visible in [false, true] {
+            for minimized in [false, true] {
+                let active = SettingsController.shouldPollRemote(page: page, visible: visible, miniaturized: minimized)
+                controller.setPollingActive(active)
+                precondition(controller.pollingActive == (page == .remote && visible && !minimized))
+            }
+        }
+    }
+    controller.setPollingActive(false)
     precondition(!controller.copyButton.isEnabled && !controller.browserButton.isEnabled)
     var config = RemoteConfiguration()
     config.password = try PasswordVerifier(password: UUID().uuidString)

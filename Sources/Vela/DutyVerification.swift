@@ -64,6 +64,33 @@ func verifyDutyEngine() {
         }
     }
 
+    for source: DutySource in [.manual, .agent] {
+        var policy = DutyEngine()
+        let work = source == .agent ? "Codex" : ""
+        _ = policy.select(source, mode: .display, observation: observation(0, busy: work, held: true, mode: .display))
+        _ = policy.tick(observation(1, busy: work, heat: .critical, held: true, mode: .display))
+        _ = policy.tick(observation(2, busy: work, heat: .fair))
+        precondition(policy.select(source, mode: .system, observation: observation(3, busy: work, heat: .fair)).isEmpty)
+        precondition(policy.changeMode(.system, observation: observation(121.9, busy: work, heat: .fair)).isEmpty)
+        precondition(policy.phase == .thermalPaused)
+        precondition(policy.tick(observation(122, busy: work, heat: .fair)).contains(.acquire(.system)))
+    }
+    var gracePolicy = DutyEngine()
+    _ = gracePolicy.select(.agent, mode: .display, observation: observation(0, busy: "Codex", held: true, mode: .display))
+    _ = gracePolicy.tick(observation(1, held: true, mode: .display))
+    let changed = gracePolicy.changeMode(.system, observation: observation(11, held: true, mode: .display))
+    precondition(changed == [.release, .acquire(.system)] && gracePolicy.graceRemaining(at: 1_011) == 290)
+    precondition(gracePolicy.changeMode(.system, observation: observation(300.9, held: true, mode: .system)).isEmpty)
+    precondition(gracePolicy.tick(observation(301, held: true, mode: .system)) == [.release])
+    var pendingLid = DutyEngine()
+    precondition(pendingLid.select(.manual, mode: .lid, observation: observation(0)) == [.enableLid])
+    precondition(pendingLid.changeMode(.system, observation: observation(1)) == [.acquire(.system)])
+    precondition(pendingLid.tick(observation(2, held: true, mode: .system, lid: true)) == [.restoreLid])
+    _ = pendingLid.tick(observation(3))
+    _ = pendingLid.changeMode(.display, observation: observation(4))
+    precondition(pendingLid.phase == .fault)
+    precondition(pendingLid.changeMode(.system, observation: observation(5)).isEmpty && pendingLid.phase == .fault)
+
     var engine = DutyEngine()
     precondition(engine.select(.agent, mode: .system, observation: observation(0)).isEmpty)
     precondition(engine.phase == .agentStandby)
@@ -100,6 +127,7 @@ func verifyDutyEngine() {
     precondition(engine.phase == .thermalPaused)
     precondition(engine.tick(observation(1_180, heat: .fair)).contains(.acquire(.system)))
 
+    engine = DutyEngine()
     let lidStart = engine.select(.manual, mode: .lid, observation: observation(1_000))
     precondition(lidStart == [.enableLid])
     precondition(engine.tick(observation(1_001, lid: true)) == [.acquire(.lid)])
@@ -111,6 +139,7 @@ func verifyDutyEngine() {
     precondition(switchMode == [.restoreLid, .release, .acquire(.display)])
     precondition(engine.tick(observation(1_006, held: true, mode: .lid)) == [.release, .acquire(.display)])
 
+    precondition(engine.tick(observation(1_007, held: true, mode: .display)).isEmpty)
     precondition(engine.select(.manual, mode: .lid, observation: observation(1_010)) == [.enableLid])
     precondition(engine.tick(observation(1_011, lid: true)) == [.acquire(.lid)])
     let disconnected = engine.fail(L("Closed-lid recovery monitor failed"), observation: observation(1_012, held: true, mode: .lid))
@@ -184,7 +213,8 @@ func verifyPowerModes() throws {
 private func verifyKeepAwakeControls() throws {
     let suite = "Vela.keep-awake-controls.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
-    let delegate = AppDelegate(defaults: defaults)
+    var battery = DutyBattery(percent: 100, onBattery: false)
+    let delegate = AppDelegate(defaults: defaults, readWatchSafety: { (battery, .nominal) })
     defer {
         delegate.power.disable()
         delegate.pet?.hide()
@@ -275,6 +305,13 @@ private func verifyKeepAwakeControls() throws {
     precondition(menus.allSatisfy { $0.items.allSatisfy { $0.state == .off } })
     precondition(delegate.idleTimer.interval == 12 * 60 && delegate.idleTimer.threshold.minutes == 7)
     print("PASS: both duration menus start and retime manual keep-awake, preserve defaults and expire on schedule")
+
+    battery = DutyBattery(percent: delegate.duty.batteryFloor, onBattery: true)
+    menus[0].performActionForItem(at: 0)
+    check(manual: false, agent: false, awake: false)
+    precondition(delegate.duty.phase == .lowBatteryStopped && delegate.idleTimer.preset == nil)
+    precondition(delegate.wakeDeadline == nil && !delegate.physicalInput.isRunning)
+    print("PASS: starting a preset at the battery floor releases the assertion and cancels the countdown")
 }
 
 @MainActor

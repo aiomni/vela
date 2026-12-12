@@ -1,8 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id), Core=RemoteClientCore, t=(...args)=>VelaI18n.t(...args);
 let authentication=null, token=null, peer=null, control=null, pointer=null, mediaID=null;
-let rememberedBrowser=false;
+let rememberedBrowser=false,submitText=Core.textSender();
 let candidates=[],candidateOffset=0,polling=null,statsTimer=null,retryTimer=null;
+let retryKind=null,lastSessionState=null,channelTimer=null;
 let sequence=0,connected=false,inputAllowed=false,connecting=false,connectionEpoch=0;
 let lastMove=null,moveFrame=null,retryCount=0,deliberateClose=false,viewOnly=false;
 let displays=[],captureInfo={},previousStats=null,noticeTimer=null,activePanel=null,dragging=false;
@@ -59,12 +60,12 @@ function streamFeedback(extra={}){
 async function sendStreamFeedback(epoch,extra={}){
   if(feedbackBusy||!mediaID||epoch!==connectionEpoch)return;
   feedbackBusy=true;
-  try{await api('stream-feedback',{mediaID,feedback:streamFeedback(extra)});}catch{}finally{feedbackBusy=false;}
+  try{await api('stream-feedback',{mediaID,feedback:streamFeedback(extra)});}catch{}finally{if(epoch===connectionEpoch)feedbackBusy=false;}
 }
 $('stream-preference').addEventListener('change',()=>{try{localStorage.setItem(streamPreferenceKey,$('stream-preference').value);}catch{}sendStreamFeedback(connectionEpoch);});
 let virtualSupported=false,virtualBusy=false;
 let blackoutSupported=false,privacyBusy=false,sessionInfo=null;
-let displayChanging=false,previewTimer=null,previewGeneration=0,previewInFlight=false,nextPreview=0;
+let displayChanging=false,displayRevision=0,previewTimer=null,previewGeneration=0,previewInFlight=false,nextPreview=0;
 const displayCards=new Map(),previewCanvas=document.createElement('canvas');
 let lastPoint={x:.5,y:.5},touches=new Map(),touchGesture=null,longPressTimer=null;
 const heldKeys=new Set(),heldModifiers=new Set(),mouseButtons=new Set();
@@ -74,7 +75,8 @@ function message(text='',persistent=false){
   if(text&&!persistent)noticeTimer=setTimeout(()=>{$('message').hidden=true;},8000);
 }
 function state(text,live=false){$('connection').textContent=text;$('connection').classList.toggle('live',live);updateControlState();}
-function canInput(){return connected&&inputAllowed&&!viewOnly&&!displayChanging&&activePanel!=='display-panel'&&control?.readyState==='open';}
+function channelsReady(){return control?.readyState==='open'&&pointer?.readyState==='open';}
+function canInput(){return connected&&inputAllowed&&!viewOnly&&!displayChanging&&!virtualBusy&&activePanel!=='display-panel'&&channelsReady();}
 function updateControlState(){
   const ready=canInput();
   const lockStatus=sessionInfo?.automaticPrivacy?t("Private lock screen · Password entry available"):t("System locked · Password entry available");
@@ -82,10 +84,10 @@ function updateControlState(){
   if(!connected)state=t("Connecting…");
   else if(sessionInfo?.requiresAccountVerification)state=t("Current user session unavailable");
   else if(sessionInfo?.recovering)state=t("Restoring video…");
+  else if(!channelsReady())state=t("Connecting control channel…");
   else if(!inputAllowed)state=t("View only · Access not granted");
   else if(viewOnly)state=t("View only");
   else if(displayChanging)state=t("Switching display…");
-  else if(control?.readyState!=='open')state=t("Connecting control channel…");
   else if(activePanel==='display-panel')state=t("Input paused · Display overview");
   else if(dragging)state=t("Dragging · Click to release");
   else if(sessionInfo?.state==='locked')state=lockStatus;
@@ -152,15 +154,16 @@ $('privacy-form').addEventListener('submit',async event=>{
     await api('session/blackout',{mediaID,videoReady:$('video').videoWidth>0&&$('video').currentTime>0});
     if(epoch===connectionEpoch){message(t("Physical displays are off. Remote control continues on the virtual display. Local input restores physical displays."));closePanels();}
   }catch(error){if(epoch===connectionEpoch)message(error.message);}
-  finally{privacyBusy=false;updateControlState();}
+  finally{if(epoch===connectionEpoch){privacyBusy=false;updateControlState();}}
 });
 async function restorePhysical(showDesktop){
   if(privacyBusy||!mediaID)return;
   if(showDesktop&&!window.confirm(t("Anyone near the host Mac can see the current desktop after you restore physical displays.")))return;
   release();privacyBusy=true;updateControlState();
-  try{await api('session/restore-displays',{mediaID,showDesktop});message(t("Physical displays restored. Remote control can continue."));}
-  catch(error){message(error.message);}
-  finally{privacyBusy=false;updateControlState();}
+  const epoch=connectionEpoch;
+  try{await api('session/restore-displays',{mediaID,showDesktop});if(epoch===connectionEpoch)message(t("Physical displays restored. Remote control can continue."));}
+  catch(error){if(epoch===connectionEpoch)message(error.message);}
+  finally{if(epoch===connectionEpoch){privacyBusy=false;updateControlState();}}
 }
 $('restore-physical').addEventListener('click',()=>restorePhysical(false));
 $('show-physical').addEventListener('click',()=>restorePhysical(true));
@@ -168,8 +171,13 @@ function updateVirtualSummary(){
   const width=Number($('virtual-width').value),height=Number($('virtual-height').value),scale=$('virtual-hidpi').checked?2:1;
   $('virtual-summary').textContent=t("Desktop {0} × {1}, output {2} × {3} pixels.", width/scale, height/scale, width, height);
 }
+function displayName(display){
+  if(display.name==='Main Display'||display.name==='Vela Virtual Display')return t(display.name);
+  return display.name==='Display '+display.id?t('Display {0}',display.id):display.name;
+}
 function setDisplays(value,selected){
-  displays=value;$('display').replaceChildren(...displays.map(display=>new Option(`${t(display.name)} · ${display.width}×${display.height}`,String(display.id))));
+  $('display').setAttribute('data-no-i18n','');
+  displays=value;$('display').replaceChildren(...displays.map(display=>new Option(`${displayName(display)} · ${display.width}×${display.height}`,String(display.id))));
   if(selected!==undefined&&displays.some(display=>String(display.id)===String(selected)))$('display').value=String(selected);
   if(activePanel==='display-panel')renderDisplayCards();
   updateVirtualControls();renderQuality();
@@ -189,7 +197,7 @@ function renderDisplayCards(){
     button.className='display-card';button.type='button';button.dataset.displayId=String(display.id);
     thumbnail.className='display-thumbnail';image.alt='';image.hidden=true;
     placeholder.textContent=t("Preview unavailable");thumbnail.append(placeholder,image);
-    name.className='display-card-name';name.textContent=t(display.name);
+    name.className='display-card-name';name.setAttribute('data-no-i18n','');name.textContent=displayName(display);
     detail.className='display-card-detail';
     const size=`${display.width} × ${display.height}`;
     detail.textContent=display.isVirtual?t("Virtual display · {0}",size):t("Physical display · {0}",size);
@@ -266,7 +274,7 @@ async function changeVirtualDisplay(remove=false){
   if(!remove){
     if(!Core.validVirtualDisplay(configuration)){message(t("Enter valid even dimensions with at most 3840×2160 total pixels. HiDPI requires at least 1280×960 landscape or 960×1280 portrait pixels."));return;}
   }
-  release();virtualBusy=true;updateControlState();
+  release();virtualBusy=true;displayRevision++;losslessReceiver.reset();updateControlState();
   const epoch=connectionEpoch;
   try{
     const result=await api(remove?'virtual-display/remove':'virtual-display',{mediaID,...(!remove?{configuration}:{})});
@@ -276,14 +284,23 @@ async function changeVirtualDisplay(remove=false){
     $('virtual-status').textContent=remove?t("Virtual display closed."):t("Virtual display connected. It closes when this session ends.");
     message(remove?t("Returned to another display."):t("Switched to the virtual display. Move windows into it from another Mac display."));
   }catch(error){if(epoch===connectionEpoch)message(error.message);}
-  finally{virtualBusy=false;updateControlState();}
+  finally{if(epoch===connectionEpoch){virtualBusy=false;updateControlState();}}
 }
 $('create-virtual').addEventListener('click',()=>changeVirtualDisplay());$('remove-virtual').addEventListener('click',()=>changeVirtualDisplay(true));
 async function api(path,body,method=body===undefined?'GET':'POST'){
   const headers={};if(token)headers.Authorization=`Bearer ${token}`;
   if(body!==undefined)headers['Content-Type']='application/json';
-  const response=await fetch(`/api/${path}`,{method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:path==='login'||path.startsWith('device/')?'same-origin':'omit',cache:'no-store',signal:AbortSignal.timeout(20000)});
-  let value;try{value=await response.json();}catch{throw new Error(t("The host returned an invalid response. Reconnect."));}
+  let response;
+  try{response=await fetch(`/api/${path}`,{method,headers,body:body===undefined?undefined:JSON.stringify(body),credentials:path==='login'||path.startsWith('device/')?'same-origin':'omit',cache:'no-store',signal:AbortSignal.timeout(20000)});}
+  catch(error){throw Object.assign(new Error(error.message),{network:true});}
+  let value;
+  try{value=await response.json();}
+  catch(error){
+    if(response.ok&&(error.name==='TimeoutError'||error.name==='AbortError'||error instanceof TypeError)){
+      throw Object.assign(new Error(error.message),{network:true});
+    }
+    throw Object.assign(new Error(t("The host returned an invalid response. Reconnect.")),{status:response.status});
+  }
   if(!response.ok){const error=new Error(value.error||t("Request failed ({0})", response.status));error.status=response.status;throw error;}return value;
 }
 async function refreshAuthentication(){
@@ -300,29 +317,50 @@ async function refreshAuthentication(){
 function modifiers(event={}){
   return [...new Set([...(event.shiftKey?['shift']:[]),...(event.ctrlKey?['control']:[]),...(event.altKey?['alt']:[]),...(event.metaKey?['meta']:[]),...[...heldModifiers].map(key=>modifierName[key])])];
 }
+function inputFailed(){
+  // Finish the current gesture handler before clearing its local state.
+  const epoch=connectionEpoch,current=peer;
+  inputAllowed=false;
+  queueMicrotask(()=>{
+    if(epoch===connectionEpoch&&peer===current&&current)scheduleReconnect(t("Control channel congested. Recovering…"),'control');
+  });
+}
 function send(input,moving=false){
-  if(!canInput())return false;const channel=moving?pointer:control;
-  if(channel?.readyState!=='open')return false;
-  if(channel.bufferedAmount>65536){if(!moving)scheduleReconnect(t("Control channel congested. Recovering…"));return false;}
-  channel.send(JSON.stringify(input));
+  if(!canInput())return false;
+  if(!Core.enqueueInput(moving?pointer:control,input)){
+    if(!moving)inputFailed();
+    return false;
+  }
   if(!hasControlled&&!moving){hasControlled=true;$('input-hint').hidden=true;}
   return true;
 }
 function updateModifierButtons(){
   document.querySelectorAll('.modifier').forEach(button=>{const selected=heldModifiers.has(button.dataset.key);button.classList.toggle('selected',selected);button.setAttribute('aria-pressed',String(selected));});
 }
-function release({preserveTouches=false,preserveMaskedText=false}={}){
+function release({preserveTouches=false,preserveMaskedText=false,notify=true,recover=true}={}){
   if(touchFrame)cancelAnimationFrame(touchFrame);touchFrame=null;
   if(!preserveMaskedText)$('lock-text').value='';
-  if(control?.readyState==='open')control.send(JSON.stringify({type:'release'}));
+  const sent=notify&&Core.enqueueInput(control,{type:'release'});
+  if(notify&&recover&&connected&&!sent&&control?.readyState!=='connecting')inputFailed();
   heldKeys.clear();heldModifiers.clear();mouseButtons.clear();dragging=false;lastMove=null;
   clearTimeout(longPressTimer);if(!preserveTouches){touches.clear();touchGesture=null;}
   if(moveFrame)cancelAnimationFrame(moveFrame);moveFrame=null;
   $('drag-toggle').setAttribute('aria-pressed','false');updateModifierButtons();updateControlState();scheduleMouseLayout();
+  return sent;
+}
+function stopChannelWait(){clearTimeout(channelTimer);channelTimer=null;}
+function cancelRetry(){
+  clearTimeout(retryTimer);retryTimer=null;retryKind=null;
 }
 function closePeer(){
-  release();connected=false;inputAllowed=false;clearInterval(polling);polling=null;clearInterval(statsTimer);statsTimer=null;
-  if(peer){peer.onconnectionstatechange=null;peer.onicecandidate=null;peer.close();}
+  // Invalidate all asynchronous work, including callbacks already queued by a worker.
+  ++connectionEpoch;connecting=false;cancelRetry();stopChannelWait();
+  release({recover:false});connected=false;inputAllowed=false;clearInterval(polling);polling=null;clearInterval(statsTimer);statsTimer=null;
+  feedbackBusy=false;displayChanging=false;virtualBusy=false;privacyBusy=false;
+  for(const channel of [control,pointer,losslessChannel]){
+    if(channel)channel.onopen=channel.onclose=channel.onerror=channel.onmessage=null;
+  }
+  if(peer){peer.onconnectionstatechange=null;peer.onicecandidate=null;peer.ontrack=null;peer.close();}
   peer=null;control=null;pointer=null;mediaID=null;candidates=[];candidateOffset=0;previousStats=null;captureInfo={};streamInfo=null;streamDiagnostics={};videoCodec='H264';
   sessionInfo=null;losslessReceiver.reset();frameSyncSupported=false;lastLosslessStatusKey=null;losslessChannel=null;identityWorker?.terminate();identityWorker=null;encodedMetadataSupported=false;
   if(frameCallback!==null&&$('video').cancelVideoFrameCallback)$('video').cancelVideoFrameCallback(frameCallback);frameCallback=null;
@@ -480,8 +518,9 @@ async function desktopOffer(current){
   try{await current.setLocalDescription(upgraded);}catch{await current.setLocalDescription(offer);}
 }
 async function startPeer(){
-  if(connecting||!token)return;connecting=true;deliberateClose=false;clearTimeout(retryTimer);retryTimer=null;
-  const epoch=++connectionEpoch;closePeer();hevcAttempted=false;lastDecodedFrames=-1;lastVideoProgress=performance.now();state(t("Connecting"));$('overlay-title').textContent=t("Establishing a live connection");$('overlay-detail').textContent=t("Preparing encrypted video and control channels…");
+  if(connecting||!token)return;
+  closePeer();connecting=true;deliberateClose=false;
+  const epoch=connectionEpoch;hevcAttempted=false;lastDecodedFrames=-1;lastVideoProgress=performance.now();state(t("Connecting"));$('overlay-title').textContent=t("Establishing a live connection");$('overlay-detail').textContent=t("Preparing encrypted video and control channels…");
   try{
     const selected=$('display').value,available=await api('displays');if(epoch!==connectionEpoch)return;
     if(!available.length)throw new Error(t("The host Mac has no display available for capture."));
@@ -493,8 +532,8 @@ async function startPeer(){
     try{
       if(canTransformFrames&&(typeof RTCRtpScriptTransform==='function'||typeof transceiver.receiver?.createEncodedStreams==='function')){
         identityWorker=new Worker('/frame-identity-worker.js');const worker=identityWorker;
-        worker.onmessage=event=>{if(epoch!==connectionEpoch)return;if(event.data.type==='frame'&&$('lossless-text').checked)losslessReceiver.receive(event.data).catch(()=>{});if(event.data.type==='unavailable'){encodedMetadataSupported=false;disableEncodedTransform=true;losslessReceiver.reset();scheduleReconnect(t("Lossless enhancement unavailable in this browser"));}};
-        worker.onerror=()=>{if(epoch!==connectionEpoch)return;encodedMetadataSupported=false;disableEncodedTransform=true;losslessReceiver.reset();scheduleReconnect(t("Lossless enhancement unavailable in this browser"));};
+        worker.onmessage=event=>{if(epoch!==connectionEpoch)return;if(event.data.type==='frame'&&$('lossless-text').checked)losslessReceiver.receive(event.data).catch(()=>{});if(event.data.type==='unavailable'){encodedMetadataSupported=false;disableEncodedTransform=true;losslessReceiver.reset();scheduleReconnect(t("Lossless enhancement unavailable in this browser"),"codec");}};
+        worker.onerror=()=>{if(epoch!==connectionEpoch)return;encodedMetadataSupported=false;disableEncodedTransform=true;losslessReceiver.reset();scheduleReconnect(t("Lossless enhancement unavailable in this browser"),"codec");};
         if(typeof RTCRtpScriptTransform==='function')transceiver.receiver.transform=new RTCRtpScriptTransform(worker);
         else{const streams=transceiver.receiver.createEncodedStreams();worker.postMessage({type:'streams',...streams},[streams.readable,streams.writable]);}
         worker.postMessage({type:'enabled',enabled:$('lossless-text').checked});encodedMetadataSupported=true;
@@ -522,42 +561,95 @@ async function startPeer(){
     losslessChannel=current.createDataChannel('enhancement',{ordered:false});
     losslessChannel.onmessage=event=>{if(epoch!==connectionEpoch||!$('lossless-text').checked||typeof event.data!=='string'||event.data.length>16384)return;try{losslessReceiver.receive(JSON.parse(event.data)).catch(()=>{});}catch{}};
     control=current.createDataChannel('control',{ordered:true});pointer=current.createDataChannel('pointer',{ordered:false,maxRetransmits:0});
-    control.onopen=updateControlState;control.onclose=()=>{release();updateControlState();};
-    current.ontrack=event=>{if(epoch===connectionEpoch){$('video').srcObject=new MediaStream([event.track]);$('video').play().catch(()=>message(t("Click the screen to start playback.")));observeVideoFrame(epoch);}};
-    current.onicecandidate=event=>{if(!event.candidate||epoch!==connectionEpoch)return;candidates.push(event.candidate.toJSON());if(mediaID)flushCandidates(epoch).catch(error=>message(error.message));};
+    const ownsPeer=()=>epoch===connectionEpoch&&peer===current;
+    let healthyPoll=false;
+    function confirmConnected(){
+      if(!connected||retryKind)return;
+      if(channelsReady()){
+        stopChannelWait();
+        if(healthyPoll)retryCount=0;
+      }else if(channelTimer===null){
+        channelTimer=setTimeout(()=>{
+          if(ownsPeer()&&connected&&!channelsReady())scheduleReconnect(t("Connection interrupted. Recovering…"),'control');
+        },10000);
+      }
+    }
+    for(const channel of [control,pointer]){
+      channel.onopen=()=>{if(ownsPeer()){updateControlState();confirmConnected();}};
+      channel.onclose=channel.onerror=()=>{
+        if(ownsPeer())scheduleReconnect(t("Connection interrupted. Recovering…"),'control');
+      };
+    }
+    current.ontrack=event=>{
+      if(!ownsPeer())return;
+      $('video').srcObject=new MediaStream([event.track]);
+      $('video').play().catch(()=>{if(ownsPeer())message(t("Click the screen to start playback."));});
+      observeVideoFrame(epoch);
+    };
+    current.onicecandidate=event=>{
+      if(!event.candidate||!ownsPeer())return;
+      candidates.push(event.candidate.toJSON());
+      if(mediaID)flushCandidates(epoch).catch(error=>{if(ownsPeer())void connectionFailure(error);});
+    };
     current.onconnectionstatechange=()=>{
-      if(epoch!==connectionEpoch)return;connected=current.connectionState==='connected';
-      if(connected){retryCount=0;lastVideoProgress=performance.now();state(t("Connected"),true);renderSessionOverlay();message();layoutVideo();}
-      if(['failed','disconnected'].includes(current.connectionState)){release();scheduleReconnect(t("Connection interrupted. Recovering…"));}
+      if(!ownsPeer())return;
+      if(current.connectionState==='connected'){
+        if(retryKind==='network')cancelRetry();
+        if(retryKind)return;
+        connected=true;confirmConnected();lastVideoProgress=performance.now();
+        state(t("Connected"),true);renderSessionOverlay();message();layoutVideo();
+      }else if(['failed','disconnected','closed'].includes(current.connectionState)){
+        scheduleReconnect(t("Connection interrupted. Recovering…"),'network');
+      }
     };
     await desktopOffer(current);if(epoch!==connectionEpoch)return;
     if(hevcAttempted&&!/^a=rtpmap:\d+ H265\/90000\r?$/im.test(current.localDescription.sdp)){hevcAttempted=false;hevcVerifiedLocally=false;}
     const answer=await api('offer',{sdp:current.localDescription.sdp,displayID:Number($('display').value),quality:$('quality').value,stream:streamFeedback(),hevc:hevcAttempted});
-    if(epoch!==connectionEpoch)return;mediaID=answer.mediaID;await current.setRemoteDescription({type:'answer',sdp:answer.sdp});if(hevcAttempted&&!/^a=rtpmap:\d+ H265\/90000\r?$/im.test(answer.sdp))hevcAttempted=false;await flushCandidates(epoch);
+    if(epoch!==connectionEpoch)return;mediaID=answer.mediaID;await current.setRemoteDescription({type:'answer',sdp:answer.sdp});
+    if(!ownsPeer())return;
+    if(hevcAttempted&&!/^a=rtpmap:\d+ H265\/90000\r?$/im.test(answer.sdp))hevcAttempted=false;
+    await flushCandidates(epoch);if(!ownsPeer())return;
     let pollBusy=false;
     const poll=async()=>{
-      if(pollBusy||epoch!==connectionEpoch)return;pollBusy=true;
+      if(pollBusy||!ownsPeer())return;pollBusy=true;
       try{
-        const result=await api('poll');if(epoch!==connectionEpoch)return;
-        if((inputAllowed&&!result.inputPermission)||sessionInfo?.state!==result.session?.state){losslessReceiver.reset();release();$('text').value='';}
-        inputAllowed=result.inputPermission;sessionInfo=result.session||null;
-        if(Array.isArray(result.displays)){
+        const revision=displayChanging||virtualBusy?null:displayRevision;
+        const result=await api('poll');if(!ownsPeer()||retryKind)return;
+        if(result.mediaID!==mediaID){scheduleReconnect(t(result.message||"Remote session ended"),'signaling');return;}
+        if((inputAllowed&&!result.inputPermission)||lastSessionState!==result.session?.state){
+          losslessReceiver.reset();release();
+          if(lastSessionState!==result.session?.state||result.session?.requiresAccountVerification)$('text').value='';
+        }
+        inputAllowed=result.inputPermission;sessionInfo=result.session||null;lastSessionState=sessionInfo?.state;
+        if(revision===displayRevision&&Array.isArray(result.displays)){
           const selected=result.displayID??$('display').value;
           if(JSON.stringify(result.displays)!==JSON.stringify(displays)||String(selected)!==$('display').value)setDisplays(result.displays,selected);
         }
         updateControlState();renderSessionOverlay();
-        if(result.mediaID!==mediaID)throw new Error(t(result.message||"Remote session ended"));
-        for(const candidate of result.candidates.slice(candidateOffset))await current.addIceCandidate(candidate);
+        for(const candidate of result.candidates.slice(candidateOffset)){
+          await current.addIceCandidate(candidate);if(!ownsPeer())return;
+        }
+        healthyPoll=true;confirmConnected();
         if(hevcAttempted&&result.videoCodec==='H264'){hevcAttempted=false;forceH264=true;}
         candidateOffset=result.candidates.length;captureInfo=result.capture||{};streamInfo=result.stream||null;streamDiagnostics=result.streamMetrics||{};videoCodec=result.videoCodec||'H264';renderQuality();
-      }catch(error){if(epoch!==connectionEpoch)return;if(error.status===401){await logout(false);message(error.message);}else scheduleReconnect(error.message);}finally{pollBusy=false;}
+      }catch(error){if(ownsPeer())await connectionFailure(error);}finally{pollBusy=false;}
     };
-    await poll();if(epoch!==connectionEpoch||!token||current.connectionState==='closed')return;
+    await poll();if(!ownsPeer()||!token||current.connectionState==='closed')return;
     polling=setInterval(poll,1500);statsTimer=setInterval(()=>updateStats(current,epoch).catch(()=>{}),1500);
-  }catch(error){if(epoch!==connectionEpoch)return;
-    if(hevcAttempted&&!forceH264&&error.status!==401){forceH264=true;closePeer();scheduleReconnect(t("HEVC video is unavailable. Retrying with H.264."));return;}
-    closePeer();if(error.status===401)await logout(false);else state(t("Connection failed"));$('overlay-title').textContent=t("Temporarily unable to connect");$('overlay-detail').textContent=t(error.message);message(error.message);}
-  finally{if(epoch===connectionEpoch)connecting=false;}
+  }catch(error){
+    if(epoch!==connectionEpoch)return;
+    closePeer();
+    if(hevcAttempted&&!forceH264&&!error.status&&!Core.transientFailure(error)){
+      forceH264=true;scheduleReconnect(t("HEVC video is unavailable. Retrying with H.264."),'codec');
+    }else await connectionFailure(error);
+  }finally{if(epoch===connectionEpoch)connecting=false;}
+}
+async function connectionFailure(error){
+  if(error.status===401){await logout(false);if(!token)message(error.message,true);return;}
+  if(Core.transientFailure(error)){scheduleReconnect(error.message,'signaling');return;}
+  closePeer();state(t("Connection failed"));
+  $('overlay-title').textContent=t("Temporarily unable to connect");
+  $('overlay-detail').textContent=t(error.message);message(error.message,true);
 }
 function renderQuality(){
   const status=streamInfo?.reason==='network'?t("Network limited · Reducing workload"):streamInfo?.reason==='device'?t("Device limited · Reducing workload"):streamInfo?.reason==='recovering'?t("Recovering stream quality"):streamInfo?.state==='refining'?t("Restoring text detail"):streamInfo?.state==='idle'?t("Static desktop · Saving bandwidth"):t("Adaptive streaming");
@@ -574,7 +666,7 @@ async function updateStats(current,epoch){
   const decoded=video?.framesDecoded;
   if(Number.isFinite(decoded)&&decoded!==lastDecodedFrames){lastDecodedFrames=decoded;lastVideoProgress=performance.now();}
   if(sessionInfo?.recovering||sessionInfo?.requiresAccountVerification)lastVideoProgress=performance.now();
-  if(hevcAttempted&&!forceH264&&(performance.now()-lastVideoProgress>6000||video?.powerEfficientDecoder===false)){forceH264=true;scheduleReconnect(t("HEVC video is unavailable. Retrying with H.264."));return;}
+  if(hevcAttempted&&!forceH264&&(performance.now()-lastVideoProgress>6000||video?.powerEfficientDecoder===false)){forceH264=true;scheduleReconnect(t("HEVC video is unavailable. Retrying with H.264."),"codec");return;}
   if(!video)return;const width=video.frameWidth||$('video').videoWidth,height=video.frameHeight||$('video').videoHeight;
   const mbps=Core.bitrate(previousStats,video),feedback=Core.receiverFeedback(previousStats,video);
   previousStats={id:video.id,timestamp:video.timestamp,bytesReceived:video.bytesReceived,framesDecoded:video.framesDecoded,framesDropped:video.framesDropped,totalDecodeTime:video.totalDecodeTime};
@@ -583,17 +675,45 @@ async function updateStats(current,epoch){
   const fps=Math.round(video.framesPerSecond||0);$('received-size').textContent=width?`${width} × ${height}`:t("Waiting for video");$('fps-value').textContent=`${fps} FPS`;$('bitrate-value').textContent=mbps===null?'—':`${mbps.toFixed(1)} Mbps`;$('rtt-value').textContent=Number.isFinite(rtt)?`${Math.round(rtt*1000)} ms`:'—';
   $('stats').textContent=`${width||'—'} × ${height||'—'} · ${fps} FPS${Number.isFinite(rtt)?` · ${Math.round(rtt*1000)} ms`:''}`;
 }
-function scheduleReconnect(reason){
-  if(deliberateClose||!token||retryTimer)return;release();connected=false;state(t("Reconnecting"));message(reason);$('screen-overlay').hidden=false;$('overlay-title').textContent=t("Restoring connection");$('overlay-detail').textContent=t(reason);
-  if(retryCount>=5){state(t("Connection interrupted"));message(t("Automatic reconnection failed. Reconnect using the toolbar."),true);return;}
-  retryTimer=setTimeout(()=>{retryTimer=null;if(connecting){scheduleReconnect(reason);return;}retryCount++;startPeer();},Math.min(10000,1500*2**retryCount));
+function scheduleReconnect(reason,kind){
+  if(deliberateClose||!token)return;
+  stopChannelWait();
+  if(retryTimer){
+    // A connected ICE transport cannot recover a closed input channel or a failed codec.
+    if(retryKind!=='network'||kind==='network')return;
+    cancelRetry();
+  }
+  const sent=release({recover:false});
+  if(!sent&&kind==='network'&&control?.readyState!=='connecting')kind='control';
+  connected=false;
+  if(kind==='control'){
+    inputAllowed=false;
+    control?.close?.();pointer?.close?.();
+  }
+  state(t("Reconnecting"));message(reason);$('screen-overlay').hidden=false;
+  $('overlay-title').textContent=t("Restoring connection");$('overlay-detail').textContent=t(reason);
+  if(retryCount>=5){
+    closePeer();state(t("Connection interrupted"));message(t("Automatic reconnection failed. Reconnect using the toolbar."),true);return;
+  }
+  const epoch=connectionEpoch,current=peer;
+  retryKind=kind;
+  const retry=()=>{
+    if(epoch!==connectionEpoch||peer!==current||deliberateClose||!token||retryKind!==kind)return;
+    if(connecting){retryTimer=setTimeout(retry,200);return;}
+    cancelRetry();retryCount++;void startPeer();
+  };
+  retryTimer=setTimeout(retry,Math.min(10000,1500*2**retryCount));
 }
 async function logout(notify=true){
   hasControlled=false;
-  deliberateClose=true;++connectionEpoch;connecting=false;clearTimeout(retryTimer);retryTimer=null;release();
+  deliberateClose=true;
   const oldToken=token;token=null;closePeer();closePanels(false);
+  const epoch=connectionEpoch;
+  lastSessionState=null;$('text').value='';$('lock-text').value='';
   if(notify&&oldToken){try{await fetch('/api/logout',{method:'POST',headers:{Authorization:`Bearer ${oldToken}`,'Content-Type':'application/json'},body:'{}',credentials:'omit',signal:AbortSignal.timeout(3000)});}catch{}}
+  if(epoch!==connectionEpoch||token)return;
   if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}
+  if(epoch!==connectionEpoch||token)return;
   document.querySelector('main').append($('message'));$('desktop').classList.remove('pseudo-fullscreen','toolbar-collapsed');$('show-toolbar').hidden=true;
   state(t("Not connected"));$('desktop').hidden=true;$('login').hidden=false;document.body.classList.remove('session');$('password').value='';$('stats').textContent='';renderBrowserTrust();
 }
@@ -605,7 +725,7 @@ function renderBrowserTrust(){
 }
 function acceptBrowserLogin(result){
   if(typeof result.token!=='string'||!result.token||result.token.length>128)throw new Error(t("Invalid login response."));
-  token=result.token;rememberedBrowser=result.remembered===true;renderBrowserTrust();
+  submitText=Core.textSender();token=result.token;rememberedBrowser=result.remembered===true;renderBrowserTrust();
 }
 async function enterDesktop(){
   const capabilities=await api('display-capabilities');virtualSupported=capabilities.virtualDisplay===true;blackoutSupported=capabilities.physicalBlackout===true;
@@ -654,7 +774,7 @@ $('remember-device').addEventListener('change',()=>{if(rememberedBrowser&&!$('re
 $('disconnect').addEventListener('click',()=>logout());$('reconnect').addEventListener('click',()=>{retryCount=0;startPeer();});
 async function changeDisplay(displayID=Number($('display').value),fromOverview=false){
   if(displayChanging||virtualBusy||$('display').disabled||!mediaID)return;
-  release();displayChanging=true;updateControlState();
+  release();displayChanging=true;displayRevision++;losslessReceiver.reset();updateControlState();
   const epoch=connectionEpoch;
   try{
     await api('display',{mediaID,displayID,quality:$('quality').value});
@@ -663,10 +783,10 @@ async function changeDisplay(displayID=Number($('display').value),fromOverview=f
     if(fromOverview){centerView();if(activePanel==='display-panel')closePanels();}
     else message(t("Quality updated. Live dimensions appear when video arrives."));
   }catch(error){if(epoch===connectionEpoch)message(error.message);}
-  finally{displayChanging=false;updateControlState();}
+  finally{if(epoch===connectionEpoch){displayChanging=false;updateControlState();}}
 }
 $('display').addEventListener('change',()=>changeDisplay());$('quality').addEventListener('change',()=>changeDisplay());
-$('release').addEventListener('click',()=>{release();message(t("All keys released."));});$('emergency-release').addEventListener('click',()=>{release();$('screen').blur();message(t("Input released."));});
+$('release').addEventListener('click',()=>{if(release())message(t("All keys released."));});$('emergency-release').addEventListener('click',()=>{const sent=release();$('screen').blur();if(sent)message(t("Input released."));});
 $('control-state').addEventListener('click',()=>{if(dragging){release();return;}if(sessionInfo?.requiresAccountVerification){openPanel('privacy-panel');return;}if(!inputAllowed)message(t("Check the session status and Accessibility access on the host Mac."));else{$('screen').focus({preventScroll:true});}});
 $('view-only').addEventListener('click',()=>{release();viewOnly=!viewOnly;$('view-only').setAttribute('aria-pressed',String(viewOnly));renderTouchControls();updateControlState();});
 function tapKey(code){for(const action of ['down','up'])send({type:'key',code,action,modifiers:modifiers()});}
@@ -699,9 +819,13 @@ function desktopAction(action,preserveTouches=false){
 document.querySelectorAll('[data-desktop-action]').forEach(button=>button.addEventListener('click',()=>desktopAction(button.dataset.desktopAction)));
 $('text').addEventListener('focus',release);$('lock-text').addEventListener('focus',release);
 $('text-form').addEventListener('submit',event=>{
-  event.preventDefault();const locked=sessionInfo?.state==='locked',field=$(locked?'lock-text':'text'),text=field.value;if(!canInput()){message(t("Input is unavailable. Check the connection and Accessibility access."));return;}
-  if(new TextEncoder().encode(text).byteLength>8192){message(t("Send at most 8192 bytes at a time. Split longer text into smaller parts."));return;}
-  if(text&&send({type:'text',text})){field.value='';message(locked?t("Sent to the system password field. Press Enter on the remote keyboard to unlock."):t("Text sent."));}
+  event.preventDefault();const locked=sessionInfo?.state==='locked',field=$(locked?'lock-text':'text'),text=field.value;
+  if(locked)field.value='';
+  if(!canInput()){message(t("Input is unavailable. Check the connection and Accessibility access."));return;}
+  const result=submitText(text,send);
+  if(result==='tooLong')message(t("This text is too long to send. Split it into smaller parts."));
+  if(result==='rateLimited')message(t("Text limit reached. Wait a second and try again."));
+  if(result==='sent'){field.value='';message(locked?t("Sent to the system password field. Press Enter on the remote keyboard to unlock."):t("Text sent."));}
 });
 function setPoint(point){lastPoint=point;$('remote-cursor').style.left=`${point.x*100}%`;$('remote-cursor').style.top=`${point.y*100}%`;}
 function pointerInput(action,point=lastPoint,button=0,event={}){setPoint(point);return {type:'pointer',action,...point,button,displayID:Number($('display').value),sequence:++sequence,modifiers:modifiers(event)};}
@@ -904,9 +1028,13 @@ $('screen').addEventListener('keydown',event=>{
 $('screen').addEventListener('keyup',event=>{if(!heldKeys.has(event.code))return;event.preventDefault();heldKeys.delete(event.code);send({type:'key',action:'up',code:event.code,modifiers:modifiers(event)});});
 $('screen').addEventListener('blur',release);
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&activePanel){event.preventDefault();release();closePanels(true,true);}});
-window.addEventListener('blur',release);document.addEventListener('visibilitychange',()=>{if(document.hidden)release();else scheduleMouseLayout();syncDisplayPreviews();});window.addEventListener('pagehide',()=>{release();stopDisplayPreviews();if(peer)peer.close();});
+window.addEventListener('blur',release);document.addEventListener('visibilitychange',()=>{if(document.hidden)release();else scheduleMouseLayout();syncDisplayPreviews();});window.addEventListener('pagehide',()=>{stopDisplayPreviews();closePeer();});
+window.addEventListener('pageshow',event=>{if(event.persisted&&token)void startPeer();});
 VelaI18n.ready.then(async()=>{VelaI18n.apply();renderTouchControls();updateControlState();await refreshAuthentication();await resumeRememberedBrowser();});
-window.addEventListener('vela-language-change',()=>{if(activePanel==='display-panel')renderDisplayCards();updateControlState();updateVirtualSummary();updateFullscreen();renderQuality();renderTouchControls();if(connected)renderSessionOverlay();});
+window.addEventListener('vela-language-change',()=>{
+  if(displays.length)setDisplays(displays,$('display').value);
+  if(authentication?.mode==='macOSAccount')$('password-label').textContent=t('Password for {0}',authentication.account);
+  updateControlState();updateVirtualSummary();updateFullscreen();renderQuality();renderTouchControls();if(connected)renderSessionOverlay();});
 
 // Decorative login scene. Its clock stops while the page or login is hidden.
 (()=>{

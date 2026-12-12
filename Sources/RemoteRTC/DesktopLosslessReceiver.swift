@@ -16,6 +16,7 @@ public final class DesktopLosslessReceiver {
     private var tiles: [String: DesktopLosslessTile] = [:]
     private var frame: (UInt32, Int, Int)?
     private var current: DesktopFrameMarker?
+    public var selectedTimestamp: UInt32? { current?.rtpTimestamp }
     public var onChange: (([DesktopLosslessTile], Int, Int) -> Void)?
     public init() {}
     public func reset() {
@@ -81,6 +82,7 @@ public struct DesktopDecodedFrame: @unchecked Sendable {
     public let width: Int
     public let height: Int
     public let pixels: CVPixelBuffer?
+    public let receivedAt: TimeInterval
 }
 
 /// The marker and displayed frame use the receiver's RTP clock, after transport offset.
@@ -102,11 +104,12 @@ public final class DesktopIdentityRenderer: NSObject, RTCVideoRenderer {
     public func renderFrame(_ frame: RTCVideoFrame?) {
         lock.lock()
         let enabled = identityEnabled
-        lastFrame = frame == nil ? -.infinity : ProcessInfo.processInfo.systemUptime
+        let receivedAt = ProcessInfo.processInfo.systemUptime
+        lastFrame = frame == nil ? -.infinity : receivedAt
         lock.unlock()
         if enabled, let frame {
             present(DesktopDecodedFrame(timestamp: UInt32(bitPattern: frame.timeStamp), width: Int(frame.width), height: Int(frame.height),
-                pixels: (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer))
+                pixels: (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer, receivedAt: receivedAt))
         }
         target.renderFrame(frame)
     }

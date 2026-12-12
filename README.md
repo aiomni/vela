@@ -95,7 +95,7 @@ Before starting, choose the recovery behavior in **Settings → Awake → When r
 
 - **The companion disappeared.** Choose **Show companion** in the menu bar; check either screen edge if it is tucked away.
 - **A permission is missing.** Open **Settings → Awake** for Input Monitoring, or **Settings → Remote** for screen capture and remote input. Follow macOS's quit/reopen instructions if shown.
-- **How do I update?** Choose **Check for Updates…** in the menu bar, then **Install and Restart** when available. Run Vela from Applications. Updating disconnects remote sessions; manual keep-awake stays off after restart. [Update details](docs/advanced.md#updates).
+- **How do I update?** Choose **Check for Updates…** in the menu bar, then **Install and Restart** when available. Run Vela from Applications. Tagged prereleases can update to the stable release with the same version number. Updating disconnects remote sessions. Manual keep-awake stays off after restart. [Update details](docs/advanced.md#updates).
 - **Need advanced setup or build instructions?** See the [advanced guide](docs/advanced.md), [development guide](docs/development.md), and [live testing notes](TESTING.txt).
 
 Companion artwork provenance and usage restrictions are preserved in [ThirdPartyNotices.txt](Resources/ThirdPartyNotices.txt).

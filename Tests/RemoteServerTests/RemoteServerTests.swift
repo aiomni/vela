@@ -819,6 +819,39 @@ final class RemoteServerTests: XCTestCase {
         var metrics = DesktopStreamMetrics()
         XCTAssertGreaterThan(metrics.sample(stats).availableBitrate ?? 0, 0, "The selected video transport must expose its bandwidth estimate")
         XCTAssertTrue(stats.contains { $0["encoderImplementation"] == "VideoToolbox" && $0["framesEncoded"] != "0" })
+
+        // Close only the reliable channel. The peer must retain working video
+        // while the isolated host releases keys and buttons without a release packet.
+        let receiver = DesktopInput(isolatedDisplay: CGRect(x: 0, y: 0, width: 640, height: 480)) { _ in }
+        receiver.displayID = 42
+        receiver.enabled = true
+        var closures = 0
+        host.onInput = { data, pointer in receiver.receive(data, pointerChannel: pointer) }
+        host.onInputChannelClosed = { closures += 1; receiver.enabled = false }
+        var key = RemoteInput(type: "key")
+        key.code = "KeyA"; key.action = "down"
+        var button = RemoteInput(type: "pointer")
+        button.action = "down"; button.displayID = 42; button.x = 0.5; button.y = 0.5
+        XCTAssertTrue(viewer.sendInput(key))
+        XCTAssertTrue(viewer.sendInput(button))
+        let down = ["keysDown": 1, "buttonsDown": 1]
+        for _ in 0..<200 where receiver.diagnostics != down { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(receiver.diagnostics, down)
+        try XCTUnwrap(viewer.controlChannel).close()
+        for _ in 0..<200 where closures == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(host.inputChannelsReady)
+        XCTAssertFalse(viewer.sendInput(RemoteInput(type: "release")))
+        XCTAssertEqual(receiver.diagnostics, ["keysDown": 0, "buttonsDown": 0])
+        let before = sink.frames
+        for _ in 0..<60 where sink.frames == before {
+            let timestamp = Int64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+            source.capturer(capturer, didCapture: RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: pixels),
+                                                               rotation: ._0, timeStampNs: timestamp))
+            try await Task.sleep(for: .milliseconds(33))
+        }
+        XCTAssertGreaterThan(sink.frames, before)
+        XCTAssertEqual(host.connectionState, .connected)
+        XCTAssertEqual(closures, 1)
     }
 
     func testCaptureRespectsNegotiatedMacroblockAndRateLimits() {

@@ -10,6 +10,8 @@ See **Current version** under **Settings → General → Software Update**. Chec
 
 Automatic installation requires a writable app location outside a mounted disk image or App Translocation. ZIP downloads must match GitHub's SHA-256 digest, the current app's certificate-bound designated requirement, and the same signing certificate. Unsigned CI archives and releases signed with a different certificate require manual installation. The installer stages the replacement on the destination volume and restores the old app if replacement or the launch request fails. Vela Connect is updated as part of the main bundle.
 
+Settings shows the prerelease suffix when the signed bundle includes a release tag. For example, `1.2.3-rc.1` can update to `1.2.3`. Stable releases and older builds without channel information only offer higher numeric versions. The installer checks that the tagged Vela and Vela Connect bundles agree on version, build number, and release tag. If several copies are installed, only the controller inside the copy being updated is asked to quit.
+
 ## Everyday use
 
 Vela starts with keep-awake off. The companion is visible by default, and Vela remembers whether you show or hide it across launches. Drag the companion to the left or right screen edge to tuck it out of view; hover over the peeking edge to pop it back out and reveal keep-awake, Agent watch, mode, and Settings controls. Under **Settings → Appearance → Companion menu position**, choose **Left** or **Right** for a vertical menu. The default is **Below**. At a screen edge, a vertical menu opens toward the desktop.
@@ -53,6 +55,10 @@ Closed-lid sessions request administrator approval and temporarily manage `pmset
 The selected macOS account is the local account running Vela. Its password is verified by macOS and is not stored. Touch ID and Apple ID passwords are not supported. For an ordinary locked session, remote access shows the real macOS lock screen; click its password field and enter the Mac password to unlock. This does not cover FileVault or the first login after boot.
 
 Address-based connections use direct LAN or VPN reachability. HTTPS carries the page and signaling. WebRTC negotiates media ports with a preference for UDP.
+
+If video connects while the control channel is still opening, wait for the input status to change. Vela Connect and the browser try to reconnect if the channel closes or takes more than ten seconds to open. After five unsuccessful retries, reconnect from the toolbar.
+
+Text input is limited to 8,192 UTF-8 bytes per second. Quotes, backslashes and other characters that require escaping can also reach the 16,384-byte message limit. If a send fails, ordinary text stays in the field for a manual retry in the same session. Password fields clear after each attempt. Neither client automatically resends input.
 
 ### Immersive control
 

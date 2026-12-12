@@ -218,39 +218,39 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         currentVersionLabel.isSelectable = true
         currentVersionLabel.setAccessibilityLabel(L("Current version"))
         let general = SettingsPageView(.general, sections: [
-            SettingsStyle.heading(L("Preferences")),
+            SettingsStyle.heading("Preferences"),
             SettingsStyle.group([
                 SettingsStyle.row(L("Language"), language, symbol: "globe"),
                 SettingsStyle.row(L("Launch at login"), loginButton, detail: loginDetails, symbol: "power")
             ]),
-            SettingsStyle.heading(L("Software Update")),
+            SettingsStyle.heading("Software Update"),
             SettingsStyle.group([
                 SettingsStyle.row(L("Current version"), currentVersionLabel, symbol: "info.circle"),
                 SettingsStyle.row(L("Automatically check for updates"), self.updater.automaticSwitch, symbol: "arrow.clockwise"),
                 SettingsStyle.row(L("Vela updates"), self.updater.button, detail: self.updater.detail, symbol: "arrow.down.circle")
             ]),
-            SettingsStyle.heading(L("Resources")),
+            SettingsStyle.heading("Resources"),
             SettingsStyle.group([
                 SettingsStyle.row(L("Project Link"), projectButton, symbol: "link"),
                 SettingsStyle.row(L("User Guide"), guideButton, symbol: "book")
             ]),
-            SettingsStyle.heading(L("Reset")),
+            SettingsStyle.heading("Reset"),
             SettingsStyle.group([SettingsStyle.row(L("Reset settings"), resetButton, symbol: "arrow.counterclockwise")])
         ])
         let durationHeading = NSStackView(views: [NSTextField(labelWithString: L("Keep-awake duration")), NSView(), durationValueLabel])
         durationHeading.alignment = .centerY
         let keepAwake = SettingsPageView(.keepAwake, sections: [
             SettingsStyle.group([SettingsStyle.row(L("Keep-awake mode"), watchModeButton)]),
-            SettingsStyle.heading(L("Timing")),
+            SettingsStyle.heading("Timing"),
             SettingsStyle.group([SettingsStyle.block([durationHeading, durationBar]),
                                  SettingsStyle.row(L("Custom duration"), durationControls),
                                  SettingsStyle.row(L("Count down after idle"), idleControls)]),
             durationHint, idleHint,
-            SettingsStyle.heading(L("Display blackout")),
+            SettingsStyle.heading("Display blackout"),
             SettingsStyle.group([SettingsStyle.row(L("When restoring physical displays"), blackoutRecoveryButton)] +
                 PrivacyScreenPowerSource.allCases.map { SettingsStyle.row($0.label, privacyIdleButtons[$0]!) } +
                 [SettingsStyle.row(L("Virtual display cleanup"), cleanupButton)]),
-            SettingsStyle.heading(L("Permissions")),
+            SettingsStyle.heading("Permissions"),
             SettingsStyle.group([SettingsStyle.row(L("Input Monitoring"), inputMonitoringButton,
                 detail: inputMonitoringStatus)]),
             SettingsStyle.note(L("Measures physical keyboard and mouse activity for the idle countdown. Unlimited mode does not require this permission."))
@@ -258,13 +258,13 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         let agent = SettingsPageView(.agent, sections: [watchSettings.view])
         let appearance = SettingsPageView(.appearance, sections: [
             SettingsStyle.group([SettingsStyle.row(L("Appearance"), appearancePicker.view)]),
-            SettingsStyle.heading(L("Companion")),
+            SettingsStyle.heading("Companion"),
             SettingsStyle.group([SettingsStyle.row(L("Shape"), shapeButton), SettingsStyle.row(L("Expression"), moodButton),
                                  SettingsStyle.row(L("Companion menu position"), menuPositionPicker),
                                  SettingsStyle.row(L("Icon theme"), iconStyleControls),
                                  SettingsStyle.row(L("Snap to screen edges"), edgeSnapSwitch),
                                  SettingsStyle.block([sizeBar])]),
-            SettingsStyle.heading(L("Colors")),
+            SettingsStyle.heading("Colors"),
             SettingsStyle.group([SettingsStyle.row(L("Awake colors"), paletteButton),
                                  SettingsStyle.row(L("Resting colors"), restPaletteButton),
                                  SettingsStyle.row(L("Color transition"), colorStyleButton)]),
@@ -284,6 +284,7 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
                 window.makeFirstResponder(nil)
             }
             if page != .shortcuts { shortcuts.finishRecording() }
+            updateRemotePolling(for: page)
             shapePopover.close(); moodPopover.close()
             palettePicker.popover.close(); restPalettePicker.popover.close()
         }
@@ -297,15 +298,15 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
 
     func show() {
         refresh()
-        remoteSettings.setPollingActive(true)
         window.makeKeyAndOrderFront(nil)
+        updateRemotePolling()
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func refresh() {
         refreshInputMonitoring()
         appearancePicker.refresh()
-        remoteSettings.refresh()
+        if navigationController.selectedPage == .remote { remoteSettings.refresh() }
         shortcuts.refresh()
         watchModeButton.selectItem(withTitle: watchModeTitle)
         refreshBlackoutRecovery()
@@ -550,8 +551,25 @@ final class SettingsController: NSObject, NSWindowDelegate, NSTextFieldDelegate 
         refreshCleanup()
         refreshLoginItem()
         refreshInputMonitoring()
-        remoteSettings.setPollingActive(true)
-        remoteSettings.refresh()
+        updateRemotePolling(refresh: true)
+    }
+
+    static func shouldPollRemote(page: SettingsPage, visible: Bool, miniaturized: Bool) -> Bool {
+        page == .remote && visible && !miniaturized
+    }
+
+    private func updateRemotePolling(for page: SettingsPage? = nil, refresh: Bool = false) {
+        let active = Self.shouldPollRemote(page: page ?? navigationController.selectedPage,
+                                           visible: window.isVisible, miniaturized: window.isMiniaturized)
+        remoteSettings.setPollingActive(active, refresh: refresh)
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        remoteSettings.setPollingActive(false)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        updateRemotePolling()
     }
 
     private func sizeChanged(_ size: Double) {

@@ -52,6 +52,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     private var privateDesktopVisible = false
     private var restoringDisplays = false
     private let displayButton = NSPopUpButton()
+    private var displayMenu = ViewerDisplayMenu()
     private let qualityButton = NSPopUpButton()
     private let streamPreference = NSPopUpButton()
     private let zoomButton = NSPopUpButton()
@@ -85,25 +86,28 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         configuration.urlCache = nil
         return URLSession(configuration: configuration, delegate: trustDelegate, delegateQueue: nil)
     }()
-    private var cloudPair: CloudPair?
-    private var cloudEpoch: String?
+    private lazy var signaling = ViewerSignaling(http: http)
+    private var cloudPair: CloudPair? { signaling.cloudPair }
+    private var token: String? { signaling.token }
+    private var connectionGeneration: UUID { signaling.generation }
+    private let reconnect = ViewerReconnect()
+    private var textSubmission = ViewerTextSubmission()
+    private var connectTask: Task<Void, Never>?
+    private var combinesPollFeedback = false
+    private var hostAllowsInput = false
     private var savedPair: CloudPair?
     private let cloudConnectButton = NSButton(title: "", target: nil, action: nil)
     private let cloudPresence = NSTextField(labelWithString: "")
     private var presenceCheck: Task<Void, Never>?
     private let pairButton = NSButton(title: L("Pair for internet access"), target: nil, action: nil)
     private let savedAccount = "controller.paired-host"
-    private var baseURL: URL?
-    private var token: String?
     private var peer: RemotePeer?
     private var mediaID: String?
     private var timer: Timer?
-    private var polling = false
+    private var pollingGeneration: UUID?
     private var connecting = false
     private var localCandidateCount = 0
     private var remoteCandidateCount = 0
-    private var connectionGeneration = UUID()
-    private var reconnectTask: Task<Void, Never>?
     private var retries = 0
     private var languageObserver: NSObjectProtocol?
 
@@ -187,8 +191,8 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         viewport.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         viewport.heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
         viewport.setContentHuggingPriority(.defaultLow, for: .vertical)
-        surface.onInput = { [weak self] input in self?.peer?.sendInput(input) }
-        surface.onRelease = { [weak self] in self?.peer?.sendInput(RemoteInput(type: "release")) }
+        surface.onInput = { [weak self] input in self?.sendOrdinaryInput(input) }
+        surface.onRelease = { [weak self] in self?.sendOrdinaryInput(RemoteInput(type: "release")) }
         textField.placeholderString = L("Enter text to send to the remote computer")
         lockTextField.placeholderString = L("Click the system password field first, then enter text here to send")
         lockTextField.setAccessibilityLabel(L("Text for the system password field"))
@@ -215,18 +219,21 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         editItem.submenu = editMenu; menu.addItem(editItem); NSApp.mainMenu = menu
         languageObserver = NotificationCenter.default.addObserver(forName: Localization.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                LocalizationUI.refreshWindows(); self?.renderStreamStatus(); self?.refreshCloudButtons()
-                self?.refreshImmersiveButton()
+                guard let self else { return }
+                let selected = self.selectedDisplay
+                LocalizationUI.refreshWindows()
+                self.showDisplays(self.displayMenu.displays, selected: selected)
+                self.renderStreamStatus(); self.refreshCloudButtons(); self.refreshImmersiveButton()
             }
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
-    private var selectedDisplay: UInt32? { (displayButton.selectedItem?.representedObject as? RemoteDisplay)?.id }
+    private var selectedDisplay: UInt32? { ViewerDisplayMenu.selectedID(in: displayButton) }
     private var quality: DesktopQuality { DesktopQuality.allCases[max(0, qualityButton.indexOfSelectedItem)] }
     func applicationDidBecomeActive(_ notification: Notification) { updatePresence() }
     private var immersiveReady: Bool {
         guard let peer, let displayID = immersiveDisplayID else { return false }
-        return token != nil && mediaID != nil && reconnectTask == nil && !restoringDisplays && !changingDisplay &&
+        return token != nil && mediaID != nil && !reconnect.active && !restoringDisplays && !changingDisplay &&
             peer.connectionState == .connected && peer.inputChannelsReady &&
             selectedDisplay == displayID && surface.displayID == displayID && surface.inputAllowed && surface.hasLiveVideo
     }
@@ -288,92 +295,123 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     private func refreshCloudButtons() {
         cloudConnectButton.isHidden = savedPair == nil
         cloudConnectButton.title = L("Connect to {0}", savedPair?.name ?? "Mac")
-        disconnectButton.isEnabled = !connecting
+        disconnectButton.isEnabled = connecting || token != nil
         cloudConnectButton.isEnabled = !connecting
         pairButton.isEnabled = token != nil && cloudPair == nil && !connecting
     }
     @objc private func pairCloud() {
         guard !connecting, cloudPair == nil, token != nil else { return }
+        let generation = connectionGeneration
         Task {
+            guard generation == connectionGeneration else { return }
             do {
-                let pair = try JSONDecoder().decode(CloudPair.self, from: await request("cloud/pair", body: [:]))
+                let pair = try JSONDecoder().decode(CloudPair.self, from: await signaling.request("cloud/pair", body: [:]))
+                try signaling.requireCurrent(generation)
                 try CloudVault.save(pair, account: savedAccount)
                 savedPair = pair; refreshCloudButtons(); updatePresence()
                 message.stringValue = L("Paired for internet access.")
-            } catch { message.stringValue = L(error.localizedDescription) }
+            } catch { report(error, generation: generation) }
         }
     }
     private func refreshCloudEpoch(_ pair: CloudPair) async throws {
         struct Status: Decodable { let epoch: String }
+        let generation = connectionGeneration
         let data = try await CloudHTTP.data(pair.endpoint.request("status", bearer: pair.bearer))
+        try signaling.requireCurrent(generation)
         let epoch = try JSONDecoder().decode(Status.self, from: data).epoch
         guard UUID(uuidString: epoch) != nil else { throw RemoteError.message("Invalid cloud message.") }
-        cloudEpoch = epoch
+        signaling.cloudEpoch = epoch
     }
     private func resumeCloudSession() async throws {
+        let owner = connectionGeneration
         let auth = try await object("authentication")
+        try signaling.requireCurrent(owner)
         guard let mode = auth["mode"] as? String, let generation = auth["generation"] as? String else {
             throw RemoteError.message("Invalid cloud message.")
         }
         let login = try await object("device/resume", body: ["mode": mode, "generation": generation])
         guard let value = login["token"] as? String else { throw RemoteError.message("Invalid cloud message.") }
-        token = value
+        try signaling.requireCurrent(owner)
+        signaling.token = value
     }
     @objc private func connectCloud() {
         guard !connecting, let pair = savedPair else { return }
-        connecting = true; connectButton.isEnabled = false; refreshCloudButtons()
-        Task {
-            defer { connecting = false; connectButton.isEnabled = true; refreshCloudButtons() }
-            do {
-                await disconnect(notify: true)
-                cloudPair = pair
-                try await refreshCloudEpoch(pair)
-                try await resumeCloudSession()
-                retries = 0; forceH264 = false
-                try await startPeer()
-            } catch {
-                let reason = error.localizedDescription
-                await disconnect(notify: true)
-                message.stringValue = L(reason)
-            }
-        }
+        beginConnection(pair: pair)
     }
     @objc private func connect() {
         guard !connecting else { return }
+        beginConnection(pair: nil)
+    }
+    private func beginConnection(pair: CloudPair?) {
+        let previous = endSession()
+        let sessionID = signaling.sessionID
         connecting = true; connectButton.isEnabled = false; refreshCloudButtons()
-        Task {
-            defer { connecting = false; connectButton.isEnabled = true; passwordField.stringValue = ""; refreshCloudButtons() }
+        connectTask = Task {
+            defer {
+                if sessionID == signaling.sessionID {
+                    connectTask = nil
+                    connecting = false; connectButton.isEnabled = true; passwordField.stringValue = ""; refreshCloudButtons()
+                }
+            }
+            await logout(previous)
+            guard sessionID == signaling.sessionID, !Task.isCancelled else { return }
             do {
-                await disconnect(notify: true)
-                let raw = addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let url = URL(string: raw.hasPrefix("https://") ? raw : "https://\(raw)"),
-                      url.scheme == "https", let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
-                      url.query == nil, url.fragment == nil, ["", "/"].contains(url.path), url.port != nil else {
-                    throw RemoteError.message(L("Enter IPv4:port or [IPv6]:port, for example [fd00::1234]:8443."))
+                if let pair {
+                    signaling.cloudPair = pair
+                    try await refreshCloudEpoch(pair)
+                    try await resumeCloudSession()
+                } else {
+                    try await loginLAN()
                 }
-                baseURL = url
-                let authentication = try await object("authentication")
-                guard let mode = authentication["mode"] as? String,
-                      ["customPassword", "macOSAccount"].contains(mode),
-                      let generation = authentication["generation"] as? String else {
-                    throw RemoteError.message(L("The host's authentication method is invalid. Update Vela on the host Mac."))
-                }
-                message.stringValue = mode == "macOSAccount"
-                    ? L("Verifying local account {0}…", "\(authentication["account"] as? String ?? "")") : L("Verifying custom password…")
-                let password = passwordField.stringValue; passwordField.stringValue = ""
-                let login = try await object("login", body: ["password": password, "mode": mode, "generation": generation])
-                guard let token = login["token"] as? String else { throw RemoteError.message(L("Invalid login response.")) }
-                self.token = token; passwordField.stringValue = ""
-                UserDefaults.standard.set(raw, forKey: "lastRemoteAddress")
+                guard sessionID == signaling.sessionID, !Task.isCancelled else { return }
                 retries = 0; forceH264 = false
                 try await startPeer()
-            } catch { message.stringValue = L(error.localizedDescription) }
+            } catch {
+                guard sessionID == signaling.sessionID, !(error is CancellationError), !Task.isCancelled else { return }
+                passwordField.stringValue = ""
+                let failed = endSession()
+                message.stringValue = L(error.localizedDescription)
+                await logout(failed)
+            }
         }
     }
+
+    private func loginLAN() async throws {
+        let raw = addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: raw.hasPrefix("https://") ? raw : "https://\(raw)"),
+              url.scheme == "https", let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, ["", "/"].contains(url.path), url.port != nil else {
+            throw RemoteError.message(L("Enter IPv4:port or [IPv6]:port, for example [fd00::1234]:8443."))
+        }
+        signaling.baseURL = url
+        let generationID = connectionGeneration
+        let authentication = try await object("authentication")
+        try signaling.requireCurrent(generationID)
+        guard let mode = authentication["mode"] as? String,
+              ["customPassword", "macOSAccount"].contains(mode),
+              let generation = authentication["generation"] as? String else {
+            throw RemoteError.message(L("The host's authentication method is invalid. Update Vela on the host Mac."))
+        }
+        if mode == "macOSAccount" {
+            LocalizationUI.bind(message, "Verifying local account {0}…", arguments: [authentication["account"] as? String ?? ""])
+        } else {
+            message.stringValue = L("Verifying custom password…")
+        }
+        let password = passwordField.stringValue; passwordField.stringValue = ""
+        let login = try await object("login", body: ["password": password, "mode": mode, "generation": generation])
+        guard let token = login["token"] as? String else { throw RemoteError.message(L("Invalid login response.")) }
+        try signaling.requireCurrent(generationID)
+        signaling.token = token; passwordField.stringValue = ""
+        UserDefaults.standard.set(raw, forKey: "lastRemoteAddress")
+    }
     private func startPeer() async throws {
+        let sessionID = signaling.sessionID
         do { try await startPeerAttempt() }
         catch {
-            guard attemptedHEVC, !forceH264 else { throw error }
+            guard sessionID == signaling.sessionID, !(error is CancellationError), !Task.isCancelled else {
+                throw CancellationError()
+            }
+            guard attemptedHEVC, !forceH264, !(error is ViewerRequestError), !(error is URLError) else { throw error }
             forceH264 = true
             try await startPeerAttempt()
         }
@@ -382,9 +420,9 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         let previous = selectedDisplay
         closePeer()
         attemptedHEVC = false
-        let generation = UUID(); connectionGeneration = generation
-        let displays = try JSONDecoder().decode([RemoteDisplay].self, from: await request("displays"))
-        guard generation == connectionGeneration else { throw RemoteError.message(L("Connection canceled or invalid response.")) }
+        let generation = connectionGeneration
+        let displays = try JSONDecoder().decode([RemoteDisplay].self, from: await signaling.request("displays"))
+        try signaling.requireCurrent(generation)
         guard !displays.isEmpty else { throw RemoteError.message(L("The remote computer has no display available for capture.")) }
         showDisplays(displays, selected: previous)
         if displays.count == 1 && displays.first?.isVirtual == true {
@@ -392,12 +430,12 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
         guard let displayID = selectedDisplay else { throw RemoteError.message(L("Select a display.")) }
         let capability = await DesktopHEVC.capability.value
-        guard generation == connectionGeneration else { throw RemoteError.message(L("Connection canceled or invalid response.")) }
+        try signaling.requireCurrent(generation)
         attemptedHEVC = capability.available && !forceH264 && losslessButton.state != .on
         var iceServers = [CloudICE]()
         if cloudPair != nil {
-            iceServers = try JSONDecoder().decode(CloudICEConfiguration.self, from: await request("cloud/ice")).iceServers
-            guard generation == connectionGeneration else { throw RemoteError.message("Connection canceled.") }
+            iceServers = try JSONDecoder().decode(CloudICEConfiguration.self, from: await signaling.request("cloud/ice")).iceServers
+            try signaling.requireCurrent(generation)
         }
         let peer = try RemotePeer(sendingVideo: false, allowHEVC: attemptedHEVC, iceServers: iceServers,
                                   relayOnly: cloudPair != nil && CommandLine.arguments.contains("--cloud-relay-test"))
@@ -411,8 +449,12 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
         peer.onInputChannelClosed = { [weak self, weak peer] in
             guard let self, let peer, self.peer === peer else { return }
-            self.immersive?.channelFailed()
-            self.refreshImmersiveButton()
+            self.inputChannelFailed()
+        }
+        peer.onInputChannelsReady = { [weak self, weak peer] in
+            guard let self, let peer, self.peer === peer else { return }
+            self.reconnect.cancelChannelWait()
+            self.refreshInputAccess()
         }
         peer.onVideo = { [weak self, weak peer] track in
             guard let self, let peer, self.peer === peer else { return }
@@ -420,44 +462,77 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
         peer.onState = { [weak self, weak peer] state in
             guard let self, let peer, self.peer === peer else { return }
-            if state == .connected { self.peerStartedAt = ProcessInfo.processInfo.systemUptime; self.retries = 0; self.message.stringValue = L("Connected · Click the screen to control · ⌃⌥Esc releases the keyboard") }
-            if state != .connected { self.immersive?.channelFailed(); self.refreshImmersiveButton() }
+            if state == .connected {
+                self.peerStartedAt = ProcessInfo.processInfo.systemUptime
+                self.reconnect.recovered()
+                if !peer.inputChannelsReady, self.reconnect.pending == nil {
+                    self.reconnect.waitForChannels { [weak self, weak peer] in
+                        guard let self, let peer, self.peer === peer,
+                              peer.connectionState == .connected, !peer.inputChannelsReady else { return }
+                        self.inputChannelFailed()
+                    }
+                }
+                self.refreshInputAccess()
+                if self.reconnect.pending == nil {
+                    self.message.stringValue = self.surface.inputAllowed
+                        ? L("Connected · Click the screen to control · ⌃⌥Esc releases the keyboard")
+                        : L("Connecting control channel…")
+                }
+            } else {
+                self.reconnect.cancelChannelWait()
+                self.immersive?.channelFailed()
+                self.refreshImmersiveButton()
+            }
             if state == .failed || state == .disconnected || state == .closed {
-                self.surface.releaseAll(); self.surface.inputAllowed = false; self.scheduleReconnect()
+                self.surface.releaseAll()
+                self.surface.inputAllowed = false
+                self.scheduleReconnect(.network)
             }
         }
         observeLossless(peer, generation: generation)
-        peer.onEnhancement = { [weak self] data in
-            guard let self, self.losslessButton.state == .on else { return }
+        peer.onEnhancement = { [weak self, weak peer] data in
+            guard let self, let peer, self.peer === peer, self.surface.losslessAllowed,
+                  self.losslessButton.state == .on else { return }
             self.surface.lossless.receive(data)
         }
         let offer = try await peer.makeOffer()
+        try signaling.requireCurrent(generation)
         let answer = try await object("offer", body: ["sdp": offer, "displayID": displayID, "quality": quality.rawValue, "stream": try JSONSerialization.jsonObject(with: JSONEncoder().encode(currentStreamFeedback())), "hevc": attemptedHEVC, "immersiveControl": true])
-        guard connectionGeneration == generation, let sdp = answer["sdp"] as? String, let id = answer["mediaID"] as? String else {
+        try signaling.requireCurrent(generation)
+        guard let sdp = answer["sdp"] as? String, let id = answer["mediaID"] as? String else {
             throw RemoteError.message(L("Connection canceled or invalid response."))
         }
         mediaID = id
+        combinesPollFeedback = cloudPair != nil && answer["pollFeedback"] as? String == "1"
         if answer["immersiveControl"] as? String == "1" {
             let name = (answer["computerName"] as? String)?.components(separatedBy: .controlCharacters).joined()
             immersiveComputer = String((name?.isEmpty == false ? name : nil)?.prefix(128) ?? "Mac")
         }
         try await peer.accept(answer: sdp)
+        try signaling.requireCurrent(generation)
         if peer.videoCodec != "H265" { attemptedHEVC = false }
         message.stringValue = L("Establishing a live video connection…")
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in await self?.poll() } }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.connectionGeneration == generation else { return }
+                await self.poll()
+            }
+        }
         timer?.tolerance = 0.1
         await poll()
     }
     private func poll() async {
-        guard !polling, let peer, let mediaID, let token else { return }
-        polling = true
-        defer {
-            polling = false
-            refreshImmersiveButton()
-            if let notice = immersiveNotice, ProcessInfo.processInfo.systemUptime < notice.until,
-               immersiveReady { message.stringValue = L(notice.text) }
-        }
         let generation = connectionGeneration
+        guard pollingGeneration != generation, reconnect.pending == nil, let peer, let mediaID, let token else { return }
+        pollingGeneration = generation
+        defer {
+            if pollingGeneration == generation {
+                pollingGeneration = nil
+                refreshImmersiveButton()
+                if let notice = immersiveNotice, ProcessInfo.processInfo.systemUptime < notice.until,
+                   immersiveReady { message.stringValue = L(notice.text) }
+            }
+        }
         do {
             let pending = peer.localCandidates
             let unsent = Array(pending.dropFirst(localCandidateCount))
@@ -469,20 +544,34 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                 }
                 for payload in payloads {
                     _ = try await object("candidate", body: payload)
+                    try signaling.requireCurrent(generation)
                 }
                 localCandidateCount = pending.count
             }
             // Only a poll started after the latest display change may confirm that display.
             let revision = changingDisplay ? nil : displayRevision
-            let value = try await object("poll")
-            guard generation == connectionGeneration, self.token == token else { return }
+            var stats: [[String: String]]?
+            var report: RemoteStreamReport?
+            if combinesPollFeedback {
+                let current = await peer.diagnostics()
+                try signaling.requireCurrent(generation)
+                stats = current
+                let sample = receiverMetrics.sample(current)
+                report = RemoteStreamReport(mediaID: mediaID, feedback: currentStreamFeedback(
+                    decode: sample.decodeMilliseconds, dropped: sample.droppedFrameRatio))
+            }
+            let value = try await object("poll", feedback: report)
+            guard generation == connectionGeneration, self.token == token, reconnect.pending == nil else { return }
             guard value["mediaID"] as? String == mediaID else { throw RemoteError.message(value["message"] as? String ?? L("The session has ended.")) }
-            surface.inputAllowed = value["inputPermission"] as? Bool == true && peer.connectionState == .connected
             let session = value["session"] as? [String: Any]
             let locked = session?["state"] as? String == "locked"
-            if textField.isHidden != locked || !surface.inputAllowed {
+            hostAllowsInput = value["inputPermission"] as? Bool == true &&
+                session?["requiresAccountVerification"] as? Bool != true && session?["recovering"] as? Bool != true
+            refreshInputAccess()
+            if textField.isHidden != locked || session?["requiresAccountVerification"] as? Bool == true {
                 textField.stringValue = ""; lockTextField.stringValue = ""
             }
+            if !surface.inputAllowed { lockTextField.stringValue = "" }
             textField.isHidden = locked; lockTextField.isHidden = !locked
             let physicalDisplaysOff = session?["displaySleepRequested"] as? Bool == true || session?["state"] as? String == "blackout"
             let automaticPrivacy = session?["automaticPrivacy"] as? Bool == true
@@ -495,12 +584,13 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             displayButton.isEnabled = !physicalDisplaysOff || (companionBlackout && !recovering)
             qualityButton.isEnabled = displayButton.isEnabled
             surface.renderer.isHidden = session?["requiresAccountVerification"] as? Bool == true || session?["recovering"] as? Bool == true
-            surface.losslessAllowed = losslessButton.state == .on && ["local", "blackout"].contains(session?["state"] as? String ?? "") && !surface.renderer.isHidden
-            if !surface.losslessAllowed { surface.lossless.reset() }
+            surface.losslessAllowed = !changingDisplay && losslessButton.state == .on && ["local", "blackout"].contains(session?["state"] as? String ?? "") && !surface.renderer.isHidden
             if session?["requiresAccountVerification"] as? Bool == true {
                 message.stringValue = L("The current user has left the local console. Return to this account on the host Mac.")
             } else if session?["recovering"] as? Bool == true {
                 message.stringValue = L("Restoring the session video…")
+            } else if !peer.inputChannelsReady {
+                message.stringValue = L("Connecting control channel…")
             } else if session?["lockScreenControl"] as? Bool == true {
                 message.stringValue = physicalDisplaysOff
                     ? L("Private display only · Unlock in the macOS password field")
@@ -515,7 +605,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             if revision == displayRevision, let rawDisplays = value["displays"], let selected = value["displayID"] as? UInt32 {
                 let data = try JSONSerialization.data(withJSONObject: rawDisplays)
                 let displays = try JSONDecoder().decode([RemoteDisplay].self, from: data)
-                if selectedDisplay != selected || displayButton.numberOfItems != displays.count {
+                if selectedDisplay != selected || displayMenu.displays != displays {
                     showDisplays(displays, selected: selected)
                 }
                 surface.displayID = selected
@@ -529,19 +619,23 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             refreshImmersiveButton()
             let data = try JSONSerialization.data(withJSONObject: value["candidates"] ?? [])
             let candidates = try JSONDecoder().decode([RemoteICECandidate].self, from: data)
-            for candidate in candidates.dropFirst(remoteCandidateCount) { try await peer.add(candidate) }
+            for candidate in candidates.dropFirst(remoteCandidateCount) {
+                try await peer.add(candidate)
+                try signaling.requireCurrent(generation)
+            }
             remoteCandidateCount = candidates.count
+            if peer.connectionState == .connected, peer.inputChannelsReady, reconnect.pending == nil { retries = 0 }
             if let stream = value["stream"] as? [String: Any] {
                 streamPresentation = (value["videoCodec"] as? String ?? "H264", stream["reason"] as? String, stream["state"] as? String)
                 renderStreamStatus()
             }
-            let statistics = await peer.diagnostics()
-            guard generation == connectionGeneration else { return }
+            let statistics: [[String: String]]
+            if let stats { statistics = stats } else { statistics = await peer.diagnostics() }
+            try signaling.requireCurrent(generation)
             if cloudPair != nil, let selected = statistics.first(where: { $0["type"] == "transport" })?["selectedCandidatePairId"],
                let relay = statistics.first(where: { $0["id"] == selected })?["relay"] {
                 cloudPresence.stringValue = relay == "true" ? L("Connected via TURN") : L("Connected directly")
             }
-            let sample = receiverMetrics.sample(statistics)
             if attemptedHEVC, peer.activeVideoCodec == "H264" { attemptedHEVC = false; forceH264 = true }
             let decoded = statistics.filter { $0["type"] == "inbound-rtp" && ($0["kind"] == "video" || $0["mediaType"] == "video") }
                 .compactMap { Double($0["framesDecoded"] ?? "") }.max() ?? 0
@@ -549,23 +643,21 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                 lastDecodedFrames = decoded; peerStartedAt = ProcessInfo.processInfo.systemUptime
             }
             if attemptedHEVC, ProcessInfo.processInfo.systemUptime - peerStartedAt > 6 {
-                forceH264 = true; scheduleReconnect(); return
+                forceH264 = true; scheduleReconnect(.codec); return
             }
-            let feedback = currentStreamFeedback(decode: sample.decodeMilliseconds, dropped: sample.droppedFrameRatio)
-            _ = try? await object("stream-feedback", body: ["mediaID": mediaID, "feedback": try JSONSerialization.jsonObject(with: JSONEncoder().encode(feedback))])
+            if !combinesPollFeedback {
+                let sample = receiverMetrics.sample(statistics)
+                let feedback = currentStreamFeedback(decode: sample.decodeMilliseconds, dropped: sample.droppedFrameRatio)
+                await sendFeedback(feedback, mediaID: mediaID, generation: generation)
+            }
         } catch {
-            guard generation == connectionGeneration else { return }
-            immersive?.channelFailed()
-            message.stringValue = L(error.localizedDescription); scheduleReconnect()
+            guard generation == connectionGeneration, !(error is CancellationError), !Task.isCancelled else { return }
+            if report(error, generation: generation) { scheduleReconnect(.signaling) }
+            else if (error as? ViewerRequestError)?.status == 403 { closePeer() }
         }
     }
     private func showDisplays(_ displays: [RemoteDisplay], selected: UInt32?) {
-        displayButton.removeAllItems()
-        for display in displays {
-            displayButton.addItem(withTitle: "\(L(display.name)) · \(display.width)×\(display.height)")
-            displayButton.lastItem?.representedObject = display
-            if display.id == selected { displayButton.select(displayButton.lastItem) }
-        }
+        displayMenu.update(displayButton, displays: displays, selected: selected)
     }
 
     @objc private func restorePhysicalDisplays() {
@@ -586,96 +678,153 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         guard self.mediaID == mediaID else { return }
         surface.releaseAll()
         restoringDisplays = true; restoreDisplaysButton.isEnabled = false
+        refreshInputAccess()
+        let generation = connectionGeneration
         Task {
-            defer { restoringDisplays = false }
+            guard generation == connectionGeneration else { return }
+            defer {
+                if generation == connectionGeneration { restoringDisplays = false }
+            }
             do {
                 _ = try await object("session/restore-displays", body: ["mediaID": mediaID, "showDesktop": showDesktop])
-            } catch { message.stringValue = L(error.localizedDescription) }
+            } catch { report(error, generation: generation) }
         }
     }
-    private func scheduleReconnect() {
+    private func refreshInputAccess() {
+        let ready = hostAllowsInput && peer?.connectionState == .connected && peer?.inputChannelsReady == true &&
+            reconnect.pending == nil && !changingDisplay && !restoringDisplays
+        if surface.inputAllowed && !ready { surface.releaseAll() }
+        surface.inputAllowed = ready
+        refreshImmersiveButton()
+    }
+
+    private func sendOrdinaryInput(_ input: RemoteInput) {
+        guard let peer, surface.inputAllowed else { return }
+        guard !peer.sendInput(input) else { return }
+        if input.type == "pointer" && input.action == "move" { return }
+        inputChannelFailed()
+    }
+
+    private func inputChannelFailed() {
+        guard let peer, token != nil, reconnect.pending != .channel else { return }
+        hostAllowsInput = false
+        surface.inputAllowed = false
+        surface.releaseAll()
+        lockTextField.stringValue = ""
+        scheduleReconnect(.channel)
+        peer.closeInputChannels()
+    }
+
+    @discardableResult
+    private func report(_ error: Error, generation: UUID) -> Bool {
+        guard generation == connectionGeneration, !(error is CancellationError), !Task.isCancelled else { return false }
+        let status = (error as? ViewerRequestError)?.status
+        if status == 401 {
+            _ = endSession()
+            message.stringValue = L(error.localizedDescription)
+            return false
+        }
+        message.stringValue = L(error.localizedDescription)
+        return status != 403
+    }
+
+    private func scheduleReconnect(_ reason: ViewerReconnect.Reason) {
+        guard token != nil else { return }
+        reconnect.cancelChannelWait()
         immersive?.channelFailed()
-        guard reconnectTask == nil, token != nil, retries < 5 else { return }
-        retries += 1
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard let self, !Task.isCancelled else { return }
-            self.reconnectTask = nil
+        if retries >= 5, reconnect.pending == nil {
+            closePeer()
+            message.stringValue = L("Automatic reconnection failed. Reconnect using the toolbar.")
+            return
+        }
+        if reason == .channel { message.stringValue = L("Connection interrupted. Recovering…") }
+        let sessionID = signaling.sessionID
+        reconnect.schedule(reason) { [weak self] in
+            guard let self, self.signaling.sessionID == sessionID, !Task.isCancelled else { return }
+            self.retries += 1
+            self.closePeer()
             do {
                 if let pair = self.cloudPair {
                     try await self.refreshCloudEpoch(pair)
                     try await self.resumeCloudSession()
                 }
+                guard self.signaling.sessionID == sessionID, !Task.isCancelled else { return }
                 try await self.startPeer()
+            } catch {
+                guard self.signaling.sessionID == sessionID, !(error is CancellationError), !Task.isCancelled else { return }
+                if self.report(error, generation: self.connectionGeneration) {
+                    self.message.stringValue = L("Reconnection failed: {0}", L(error.localizedDescription))
+                    self.scheduleReconnect(.signaling)
+                } else if (error as? ViewerRequestError)?.status == 403 { self.closePeer() }
             }
-            catch { self.message.stringValue = L("Reconnection failed: {0}", "\(L(error.localizedDescription))"); self.scheduleReconnect() }
         }
+        refreshInputAccess()
     }
-    private func request(_ path: String, body: [String: Any]? = nil) async throws -> Data {
-        if let pair = cloudPair, let epoch = cloudEpoch {
-            var frame = CloudFrame(epoch: epoch)
-            let call = CloudCall(path: path, body: try body.map { try JSONSerialization.data(withJSONObject: $0) },
-                                 token: token, remembered: path == "device/resume" ? pair.remembered : nil)
-            try frame.seal(call, key: pair.key, reply: false)
-            let data = try await CloudHTTP.data(pair.endpoint.request("request", bearer: pair.bearer, body: JSONEncoder().encode(frame)))
-            let result = try JSONDecoder().decode(CloudFrame.self, from: data)
-            guard result.id == frame.id, result.epoch == epoch, result.time == frame.time else { throw RemoteError.message("Invalid cloud message.") }
-            let reply = try result.open(CloudReply.self, key: pair.key, reply: true)
-            guard (200...299).contains(reply.status) else {
-                let error = (try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any]
-                if reply.status == 401 {
-                    token = nil; closePeer()
-                    throw RemoteError.message("Cloud pairing expired. Pair again on the local network.")
-                }
-                throw RemoteError.message(error?["error"] as? String ?? "Cloud request failed.")
-            }
-            return reply.body
-        }
-        guard cloudPair == nil, let baseURL else { throw RemoteError.message(L("Enter a remote address first.")) }
-        var request = URLRequest(url: baseURL.appendingPathComponent("api/\(path)"))
-        request.httpMethod = body == nil ? "GET" : "POST"
-        if let body { request.httpBody = try JSONSerialization.data(withJSONObject: body); request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await http.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw RemoteError.message(L("Invalid remote response.")) }
-        guard (200...299).contains(http.statusCode) else {
-            let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            if http.statusCode == 401 { self.token = nil; closePeer() }
-            throw RemoteError.message(value?["error"] as? String ?? L("Request failed: {0}", "\(http.statusCode)"))
-        }
-        return data
-    }
-    private func object(_ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
-        let data = try await request(path, body: body)
+
+    private func object(_ path: String, body: [String: Any]? = nil,
+                        feedback: RemoteStreamReport? = nil) async throws -> [String: Any] {
+        let data = try await signaling.request(path, body: body, feedback: feedback)
         return (try JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
+
+    private func sendFeedback(_ feedback: RemoteStreamFeedback, mediaID: String, generation: UUID) async {
+        guard generation == connectionGeneration, self.mediaID == mediaID else { return }
+        do {
+            let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(feedback))
+            _ = try await object("stream-feedback", body: ["mediaID": mediaID, "feedback": payload])
+        } catch let error as ViewerRequestError where error.status == 401 {
+            report(error, generation: generation)
+        } catch { /* The next poll carries a fresh sample. */ }
+    }
+
     private func closePeer() {
+        reconnect.cancelChannelWait()
         immersive?.stop()
         immersiveComputer = nil; immersiveDisplayID = nil; immersiveNotice = nil
-        changingDisplay = false
+        changingDisplay = false; restoringDisplays = false
         displayRevision = UUID()
         refreshImmersiveButton()
-        connectionGeneration = UUID()
+        signaling.invalidatePeer()
+        pollingGeneration = nil; combinesPollFeedback = false; hostAllowsInput = false
         streamPresentation = nil; renderStreamStatus()
-        surface.releaseAll(); surface.inputAllowed = false
-        textField.stringValue = ""; lockTextField.stringValue = ""
+        surface.inputAllowed = false
+        surface.releaseAll()
+        _ = peer?.sendInput(RemoteInput(type: "release"))
+        lockTextField.stringValue = ""
         textField.isHidden = false; lockTextField.isHidden = true
         restoreDisplaysButton.isHidden = true
         displayButton.isEnabled = true; qualityButton.isEnabled = true
         timer?.invalidate(); timer = nil
         peer?.remoteVideo?.remove(surface.videoSink)
-        surface.resetVideoSession(); surface.losslessAllowed = false
+        surface.resetVideoSession()
         peer?.close(); peer = nil; mediaID = nil
         localCandidateCount = 0; remoteCandidateCount = 0
         surface.renderer.renderFrame(nil)
     }
-    private func disconnect(notify: Bool) async {
-        reconnectTask?.cancel(); reconnectTask = nil
+    private func endSession() -> ViewerTransport {
+        reconnect.cancel()
+        connecting = false
+        connectButton.isEnabled = true
         closePeer()
-        if notify && token != nil { _ = try? await object("logout", body: [:]) }
-        token = nil; cloudPair = nil; cloudEpoch = nil; refreshCloudButtons()
+        let previous = signaling.endSession()
+        textSubmission = ViewerTextSubmission()
+        textField.stringValue = ""
+        showDisplays([], selected: nil)
+        refreshCloudButtons()
+        return previous
     }
-    @objc private func disconnectAction() { Task { await disconnect(notify: true); message.stringValue = L("Disconnected") } }
+    private func logout(_ previous: ViewerTransport) async {
+        if previous.token != nil { _ = try? await previous.request("logout", body: Data("{}".utf8)) }
+    }
+    private func disconnect(notify: Bool) async {
+        connectTask?.cancel()
+        connectTask = nil
+        passwordField.stringValue = ""
+        let previous = endSession()
+        message.stringValue = L("Disconnected")
+        if notify { await logout(previous) }
+    }
+    @objc private func disconnectAction() { Task { await disconnect(notify: true) } }
     @objc private func changeDisplay() {
         immersive?.stop()
         immersiveDisplayID = nil
@@ -685,6 +834,9 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         let revision = UUID()
         displayRevision = revision
         changingDisplay = true
+        surface.losslessAllowed = false
+        refreshInputAccess()
+        let generation = connectionGeneration
         Task {
             guard displayRevision == revision else { return }
             defer { if displayRevision == revision { changingDisplay = false } }
@@ -695,7 +847,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                 surface.requireFreshVideo()
             } catch {
                 guard displayRevision == revision else { return }
-                message.stringValue = L(error.localizedDescription)
+                report(error, generation: generation)
             }
         }
     }
@@ -732,17 +884,22 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         peer.frameIdentity.observe { [weak self, weak peer] marker in
             Task { @MainActor in
                 guard let self, let peer, self.peer === peer, self.connectionGeneration == generation else { return }
+                guard self.surface.losslessAllowed else { return }
                 self.surface.lossless.marker(marker)
             }
         }
     }
     @objc private func changeLosslessPreference() {
         UserDefaults.standard.set(losslessButton.state == .on, forKey: losslessPreferenceKey)
-        surface.lossless.reset()
+        surface.losslessAllowed = false
         if let peer { observeLossless(peer, generation: connectionGeneration) }
-        if losslessButton.state == .on && attemptedHEVC { scheduleReconnect() }
+        if losslessButton.state == .on && attemptedHEVC { scheduleReconnect(.codec) }
         else if losslessButton.state == .off && !forceH264 {
-            Task { if await DesktopHEVC.capability.value.available { self.scheduleReconnect() } }
+            let generation = connectionGeneration
+            Task {
+                if await DesktopHEVC.capability.value.available, generation == connectionGeneration,
+                   losslessButton.state == .off { scheduleReconnect(.codec) }
+            }
         }
         changeStreamPreference()
     }
@@ -750,14 +907,20 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         let feedback = currentStreamFeedback()
         UserDefaults.standard.set(feedback.preference?.rawValue, forKey: "velaStreamPreference")
         guard let mediaID else { return }
-        Task { _ = try? await object("stream-feedback", body: ["mediaID": mediaID, "feedback": try JSONSerialization.jsonObject(with: JSONEncoder().encode(feedback))]) }
+        let generation = connectionGeneration
+        Task { await sendFeedback(feedback, mediaID: mediaID, generation: generation) }
     }
     @objc private func sendText() {
         let field = lockTextField.isHidden ? textField : lockTextField
-        guard !field.stringValue.isEmpty, surface.inputAllowed, surface.routing == .ordinary else { return }
-        var input = RemoteInput(type: "text"); input.text = field.stringValue
-        guard input.validate() else { message.stringValue = L("Send at most 8192 bytes at a time. Split longer text into smaller parts."); return }
-        peer?.sendInput(input); field.stringValue = ""; window.makeFirstResponder(surface)
+        let allowed = surface.inputAllowed && surface.routing == .ordinary
+        switch textSubmission.submit(field, allowed: allowed, send: { peer?.sendInput($0) == true }) {
+        case .empty: break
+        case .unavailable: message.stringValue = L("Input is unavailable. Check the connection and Accessibility access.")
+        case .tooLong: message.stringValue = L("This text is too long to send. Split it into smaller parts.")
+        case .rateLimited: message.stringValue = L("Text limit reached. Wait a second and try again.")
+        case .rejected: inputChannelFailed()
+        case .sent: window.makeFirstResponder(surface)
+        }
     }
     @objc private func fullscreen() { window.toggleFullScreen(nil) }
     @objc private func releaseKeys() { surface.releaseAll(); window.makeFirstResponder(addressField) }
@@ -980,22 +1143,37 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     let renderer = DesktopVideoView(frame: .zero)
     let lossless = DesktopLosslessReceiver()
     private let enhancement = LosslessTileView()
-    var losslessAllowed = false { didSet { videoSink.setIdentityEnabled(losslessAllowed); if !losslessAllowed { enhancement.isHidden = true } } }
+    var losslessAllowed = false {
+        didSet {
+            guard oldValue != losslessAllowed else { return }
+            videoSink.setIdentityEnabled(losslessAllowed)
+            if !losslessAllowed { clearEnhancement() }
+        }
+    }
     private var videoGeneration = UUID()
-    private var decodedFrame: DesktopDecodedFrame?
-    private lazy var losslessContext = CIContext(options: [.cacheIntermediates: false])
+    private var enhancementRequiredAfter = -TimeInterval.infinity
+    private func clearEnhancement() {
+        enhancementRequiredAfter = ProcessInfo.processInfo.systemUptime
+        enhancement.present(nil)
+        lossless.reset()
+    }
     private(set) lazy var videoSink = makeVideoSink()
     private func makeVideoSink() -> DesktopIdentityRenderer {
         let generation = videoGeneration
         return DesktopIdentityRenderer(target: renderer) { [weak self] frame in
             Task { @MainActor in
-                guard let self, self.videoGeneration == generation else { return }
-                self.decodedFrame = frame
+                guard let self, self.videoGeneration == generation, self.losslessAllowed,
+                      frame.receivedAt > self.enhancementRequiredAfter else { return }
+                self.enhancement.present(frame)
                 self.lossless.present(timestamp: frame.timestamp, width: frame.width, height: frame.height)
             }
         }
     }
-    func resetVideoSession() { videoGeneration = UUID(); videoSink = makeVideoSink(); decodedFrame = nil; lossless.reset() }
+    func resetVideoSession() {
+        videoGeneration = UUID()
+        losslessAllowed = false
+        videoSink = makeVideoSink()
+    }
     var onInput: ((RemoteInput) -> Void)?
     var onRelease: (() -> Void)?
     var onVideoSizeChange: (() -> Void)?
@@ -1004,7 +1182,10 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
         didSet { if oldValue != displayID { requireFreshVideo() } }
     }
     private var videoRequiredAfter = -TimeInterval.infinity
-    func requireFreshVideo() { videoRequiredAfter = ProcessInfo.processInfo.systemUptime }
+    func requireFreshVideo() {
+        videoRequiredAfter = ProcessInfo.processInfo.systemUptime
+        clearEnhancement()
+    }
     var hasLiveVideo: Bool {
         let frame = videoSink.lastFrameUptime
         return !renderer.isHiddenOrHasHiddenAncestor && !renderer.frame.isEmpty &&
@@ -1017,7 +1198,7 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     private var videoSize = NSSize(width: 16, height: 9)
     private var sequence: UInt64 = 0
     private var tracking: NSTrackingArea?
-    private var modifiers: NSEvent.ModifierFlags = []
+    private var modifierState = ModifierKeyState()
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
     override init(frame frameRect: NSRect) {
@@ -1027,15 +1208,7 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
         addSubview(enhancement); enhancement.isHidden = true
         lossless.onChange = { [weak self] tiles, width, height in
             guard let self else { return }
-            self.enhancement.tiles = tiles; self.enhancement.pixelSize = NSSize(width: width, height: height)
-            self.enhancement.baseImage = nil
-            if self.losslessAllowed, !tiles.isEmpty, let frame = self.decodedFrame, frame.width == width, frame.height == height, let pixels = frame.pixels {
-                // Composite over this exact decoded frame instead of the independently scheduled Metal surface.
-                self.enhancement.baseImage = self.losslessContext.createCGImage(CIImage(cvPixelBuffer: pixels),
-                    from: CGRect(x: 0, y: 0, width: width, height: height))
-            }
-            self.enhancement.isHidden = self.enhancement.baseImage == nil
-            self.enhancement.needsDisplay = true
+            self.enhancement.update(tiles: tiles, timestamp: self.lossless.selectedTimestamp, width: width, height: height)
         }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1154,9 +1327,9 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     }
     override func keyUp(with event: NSEvent) { key(event, down: false) }
     override func flagsChanged(with event: NSEvent) {
-        let mask: NSEvent.ModifierFlags
-        switch event.keyCode { case 54,55: mask = .command; case 56,60: mask = .shift; case 58,61: mask = .option; case 59,62: mask = .control; default: return }
-        key(event, down: event.modifierFlags.contains(mask)); modifiers = event.modifierFlags
+        guard acceptsOrdinaryInput, event.keyCode != 57,
+              let down = modifierState.update(event.keyCode, flags: event.modifierFlags) else { return }
+        key(event, down: down)
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self, acceptsOrdinaryInput else { return false }
@@ -1165,7 +1338,7 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     }
     override func resignFirstResponder() -> Bool { releaseAll(); return super.resignFirstResponder() }
     func releaseAll() {
-        pendingMove = nil; modifiers = []
+        pendingMove = nil; modifierState = ModifierKeyState()
         if routing == .ordinary { onRelease?() }
     }
 }
@@ -1174,15 +1347,49 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
 func runRemoteViewportChecks() -> Bool { RemoteDesktopViewport.runChecks() }
 
 @MainActor
-private final class LosslessTileView: NSView {
-    var tiles: [DesktopLosslessTile] = []
-    var baseImage: CGImage?
-    var pixelSize = NSSize.zero
+final class LosslessTileView: NSView {
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+    private var decoded: DesktopDecodedFrame?
+    private var tiles: [DesktopLosslessTile] = []
+    private(set) var baseImage: CGImage?
+    private var pixelSize = NSSize.zero
+
+    func present(_ frame: DesktopDecodedFrame?) {
+        // A repeated RTP timestamp still represents a new decoder presentation.
+        decoded = frame
+        baseImage = nil
+        tiles.removeAll()
+        if frame == nil { isHidden = true }
+    }
+
+    func update(tiles: [DesktopLosslessTile], timestamp: UInt32?, width: Int, height: Int) {
+        guard !tiles.isEmpty, let decoded, decoded.timestamp == timestamp,
+              decoded.width == width, decoded.height == height, let pixels = decoded.pixels,
+              CVPixelBufferGetWidth(pixels) == width, CVPixelBufferGetHeight(pixels) == height else {
+            self.tiles.removeAll()
+            baseImage = nil
+            isHidden = true
+            return
+        }
+        self.tiles = tiles
+        pixelSize = NSSize(width: width, height: height)
+        isHidden = false
+        // AppKit coalesces all tile arrivals before the next draw.
+        needsDisplay = true
+    }
+
+    func imageForDrawing() -> CGImage? {
+        guard !tiles.isEmpty, let decoded, let pixels = decoded.pixels else { return nil }
+        if baseImage == nil {
+            baseImage = Self.context.createCGImage(CIImage(cvPixelBuffer: pixels), from: CGRect(origin: .zero, size: pixelSize))
+        }
+        return baseImage
+    }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.current?.cgContext.clear(bounds)
-        guard pixelSize.width > 0, pixelSize.height > 0, let baseImage else { return }
+        guard let baseImage = imageForDrawing() else { return }
         NSImage(cgImage: baseImage, size: .zero).draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
         let sx = bounds.width / pixelSize.width, sy = bounds.height / pixelSize.height
         for tile in tiles {

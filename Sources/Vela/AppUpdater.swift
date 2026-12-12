@@ -22,7 +22,8 @@ final class AppUpdater: NSObject {
     init(defaults: UserDefaults = .standard, bundle: Bundle = .main) {
         self.defaults = defaults
         appURL = bundle.bundleURL
-        currentVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        currentVersion = BundleRelease(info: bundle.infoDictionary ?? [:])?.displayVersion ??
+            bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
         super.init()
         button.bezelStyle = .rounded
         button.target = self; button.action = #selector(performAction)
@@ -66,7 +67,7 @@ final class AppUpdater: NSObject {
         Task {
             defer { busy = false; refreshUI() }
             do {
-                update = try await service.check(currentVersion: currentVersion)
+                update = try await service.check(installedApp: appURL)
                 state = update == nil ? .current : .available
                 defaults.set(Date().timeIntervalSince1970, forKey: "velaLastUpdateCheck")
             } catch UpdateError.rateLimited {
@@ -96,13 +97,13 @@ final class AppUpdater: NSObject {
                 stagedCandidate = candidate
                 // Close the bundled controller before replacing its files.
                 let controllers = NSRunningApplication.runningApplications(withBundleIdentifier: "app.aiomni.awakepet.remoteviewer")
+                    .filter { UpdateInstaller.ownsController($0.bundleURL, in: appURL) }
                 for controller in controllers { controller.terminate() }
                 for _ in 0..<100 {
                     if controllers.allSatisfy(\.isTerminated) { break }
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 guard controllers.allSatisfy(\.isTerminated) else {
-                    UpdateInstaller.discardCandidate(candidate)
                     throw UpdateError.appStillRunning
                 }
                 let helper = Process()
@@ -180,12 +181,7 @@ func runUpdateInstallerIfRequested() {
     let destination = URL(fileURLWithPath: arguments[2], isDirectory: true)
     do {
         let candidate = Bundle.main.bundleURL
-        try UpdateInstaller.validateLocation(destination)
-        let identity = try UpdateSigningIdentity.read(from: destination)
-        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
-            throw UpdateError.invalidBundle
-        }
-        try UpdateInstaller.validateBundle(candidate, version: version, identity: identity)
+        try UpdateInstaller.validateHandoff(candidate: candidate, destination: destination)
         try Data().write(to: candidate.deletingLastPathComponent().appendingPathComponent("updater-ready"), options: .atomic)
         try UpdateInstaller.install(candidate: candidate, destination: destination, parentPID: pid)
         exit(0)

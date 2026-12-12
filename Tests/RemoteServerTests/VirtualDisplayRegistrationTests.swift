@@ -1,9 +1,19 @@
 import CoreGraphics
-import ColorSyncCleanupShared
 @testable import RemoteRTC
 import XCTest
 
 final class VirtualDisplayRegistrationTests: XCTestCase {
+    private func isolatedDefaults() throws -> UserDefaults {
+        let domain = "VelaTests.VirtualDisplays." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        addTeardownBlock {
+            let store = try XCTUnwrap(UserDefaults(suiteName: domain))
+            store.removePersistentDomain(forName: domain)
+            XCTAssertTrue(store.persistentDomain(forName: domain)?.isEmpty ?? true)
+        }
+        return defaults
+    }
+
     @MainActor
     func testStableSerialsSeparateUsersRolesAndPhysicalSources() {
         let a = "550E8400-E29B-41D4-A716-446655440000"
@@ -19,31 +29,36 @@ final class VirtualDisplayRegistrationTests: XCTestCase {
 
     @MainActor
     func testReplacementUsesSeparateSlotUntilRetirementFinishes() throws {
+        let registry = VirtualDisplayRegistration(defaults: try isolatedDefaults(), cleanup: { _ in [] })
         let base = VirtualDisplayRegistration.serialBase(role: .remote, physicalUUID: nil, user: 999)
-        let first = try XCTUnwrap(VirtualDisplayRegistration.reserve(base: base, occupied: [base]))
+        let first = try XCTUnwrap(registry.reserve(base: base, occupied: [base]))
         XCTAssertEqual(first, base + 1)
-        let next = try XCTUnwrap(VirtualDisplayRegistration.reserve(base: base, occupied: [base]))
-        defer { VirtualDisplayRegistration.releaseUnused(next) }
+        let next = try XCTUnwrap(registry.reserve(base: base, occupied: [base]))
+        defer { registry.releaseUnused(next) }
         XCTAssertNotEqual(first, next)
-        VirtualDisplayRegistration.releaseUnused(first)
-        let reused = try XCTUnwrap(VirtualDisplayRegistration.reserve(base: base, occupied: [base]))
-        defer { VirtualDisplayRegistration.releaseUnused(reused) }
+        registry.releaseUnused(first)
+        let reused = try XCTUnwrap(registry.reserve(base: base, occupied: [base]))
+        defer { registry.releaseUnused(reused) }
         XCTAssertEqual(reused, first)
     }
 
     @MainActor
     func testUnapprovedServiceLeavesRegistrationPending() async throws {
-        guard CleanupService.daemon.status != .enabled else { throw XCTSkip("Requires an unregistered test host.") }
+        let defaults = try isolatedDefaults()
+        let registry = VirtualDisplayRegistration(defaults: defaults, cleanup: { _ in [] })
         let key = "velaOwnedDisplayRegistrations"
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(saved, forKey: key) }
         let serial = UInt32.max
         let uuid = UUID().uuidString
-        UserDefaults.standard.set([uuid: String(serial)], forKey: key)
-        VirtualDisplayRegistration.retryAfterLaunch()
-        await VirtualDisplayRegistration.drain()
-        XCTAssertEqual(UserDefaults.standard.dictionary(forKey: key) as? [String: String], [uuid: String(serial)])
-        XCTAssertEqual(VirtualDisplayRegistration.reserve(base: serial - 3, occupied: [serial-3, serial-2, serial-1]), serial)
-        VirtualDisplayRegistration.releaseUnused(serial)
+        defaults.set([uuid: String(serial)], forKey: key)
+        registry.retryAfterLaunch()
+        await registry.drain()
+        XCTAssertEqual(defaults.dictionary(forKey: key) as? [String: String], [uuid: String(serial)])
+        XCTAssertEqual(registry.reserve(base: serial - 3, occupied: [serial-3, serial-2, serial-1]), serial)
+        registry.releaseUnused(serial)
+
+        let approved = VirtualDisplayRegistration(defaults: defaults, cleanup: { Set($0) })
+        approved.retryAfterLaunch()
+        await approved.drain()
+        XCTAssertEqual(defaults.dictionary(forKey: key)?.count, 0)
     }
 }

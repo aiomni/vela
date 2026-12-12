@@ -304,7 +304,7 @@ installGlassRefraction(document.querySelectorAll(".glass-surface"));
 try {
   const response = await fetch(releasesApi, { signal: AbortSignal.timeout(5000) });
   if (response.ok) {
-    const release = selectDownload(await response.json());
+    const release = selectDownload(await response.json(), fallback);
     if (release) download.next(release);
   }
 } catch {

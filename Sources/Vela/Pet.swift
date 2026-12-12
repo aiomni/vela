@@ -824,6 +824,7 @@ final class PetController {
     var onDockChange: (() -> Void)?
     private let defaults: UserDefaults
     private var timer: Timer?
+    var frameTimerActive: Bool { timer?.isValid == true }
     private var shapeTimer: Timer?
     private var dockTimer: Timer?
     private var epoch = ProcessInfo.processInfo.systemUptime
@@ -891,6 +892,8 @@ final class PetController {
         panel = PetPanel(contentRect: NSRect(x: 0, y: 0, width: 60, height: 60),
                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = L("Vela Companion")
+        NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged),
+                                               name: NSWindow.didChangeOcclusionStateNotification, object: panel)
         container.frame = panel.contentView!.bounds
         container.wantsLayer = true
         container.clipsToBounds = true
@@ -1762,16 +1765,32 @@ final class PetController {
 
     func setSleeping(_ value: Bool) { sleeping = value; updateAnimation() }
 
+    private var animationAllowed: Bool {
+        running && !sleeping && !view.reduceMotion && !dutyAnimationPaused && thermalLevel != .critical
+    }
+
+    @objc private func occlusionChanged(_ notification: Notification) {
+        updateFrameTimer(for: panel.occlusionState)
+    }
+
     func updateAnimation() {
-        timer?.invalidate()
-        timer = nil
         view.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let canAnimate = running && !sleeping && !view.reduceMotion && !dutyAnimationPaused && thermalLevel != .critical
-        if isDocked && !canAnimate { view.finishShapeMorph() }
+        if isDocked && !animationAllowed { view.finishShapeMorph() }
         if view.reduceMotion && dockTimer != nil { completeDockTransition() }
         else { applyCompanionLayout() }
         updateAutoShape()
-        guard canAnimate else { return }
+        updateFrameTimer(for: panel.occlusionState)
+    }
+
+    // Occlusion changes must not restart the expression timeline, automatic
+    // shape selection or the short docking animation.
+    func updateFrameTimer(for occlusion: NSWindow.OcclusionState) {
+        timer?.invalidate()
+        timer = nil
+        guard animationAllowed, panel.isVisible, occlusion.contains(.visible) else { return }
+        view.animationTime = ProcessInfo.processInfo.systemUptime - epoch
+        if isDocked { applyCompanionLayout() }
+        view.needsDisplay = true
         let framesPerSecond: Double = thermalLevel >= .serious ? 12 : 24
         let next = Timer(timeInterval: 1 / framesPerSecond, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {

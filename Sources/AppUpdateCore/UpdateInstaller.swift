@@ -40,6 +40,16 @@ public struct UpdateSigningIdentity {
 }
 
 public enum UpdateInstaller {
+    static func controllerURL(in app: URL) -> URL {
+        app.appendingPathComponent("Contents/Applications/VelaConnect.app", isDirectory: true)
+    }
+
+    public static func ownsController(_ runningApp: URL?, in app: URL) -> Bool {
+        guard let runningApp, runningApp.isFileURL else { return false }
+        let expected = controllerURL(in: app.resolvingSymlinksInPath())
+        return runningApp.resolvingSymlinksInPath().path == expected.path
+    }
+
     public static func validateLocation(_ app: URL) throws {
         let path = app.standardizedFileURL.path
         guard app.pathExtension == "app", !path.hasPrefix("/Volumes/"),
@@ -70,7 +80,10 @@ public enum UpdateInstaller {
         }
     }
 
-    public static func validateBundle(_ app: URL, version: String, identity: UpdateSigningIdentity) throws {
+    @discardableResult
+    public static func validateBundle(_ app: URL, version: String, identity: UpdateSigningIdentity) throws -> BundleRelease {
+        let release = try BundleRelease.read(from: app)
+        guard release.shortVersion == version, release.channel != .prerelease else { throw UpdateError.invalidBundle }
         guard let bundle = Bundle(url: app), bundle.bundleIdentifier == "app.aiomni.awakepet",
               bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version,
               bundle.executableURL?.lastPathComponent == "Vela" else { throw UpdateError.invalidBundle }
@@ -90,7 +103,7 @@ public enum UpdateInstaller {
             }
         }
         try identity.validate(app)
-        let controller = app.appendingPathComponent("Contents/Applications/VelaConnect.app")
+        let controller = controllerURL(in: app)
         guard Bundle(url: controller)?.bundleIdentifier == "app.aiomni.awakepet.remoteviewer",
               Bundle(url: controller)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version else {
             throw UpdateError.invalidBundle
@@ -98,6 +111,24 @@ public enum UpdateInstaller {
         guard try UpdateSigningIdentity.read(from: controller).certificateHash == identity.certificateHash else {
             throw UpdateError.invalidSignature
         }
+        return release
+    }
+
+    private static func validateUpgrade(candidate: URL, destination: URL) throws -> (BundleRelease, UpdateSigningIdentity) {
+        try validateLocation(destination)
+        let identity = try UpdateSigningIdentity.read(from: destination)
+        let current = try BundleRelease.read(from: destination)
+        let incoming = try BundleRelease.read(from: candidate)
+        guard incoming.upgrades(current),
+              try validateBundle(candidate, version: incoming.shortVersion, identity: identity) == incoming else {
+            throw UpdateError.invalidBundle
+        }
+        return (incoming, identity)
+    }
+
+    public static func validateHandoff(candidate: URL, destination: URL) throws {
+        guard candidateDirectory(for: candidate) != nil else { throw UpdateError.invalidBundle }
+        _ = try validateUpgrade(candidate: candidate, destination: destination)
     }
 
     @discardableResult
@@ -115,23 +146,22 @@ public enum UpdateInstaller {
 
     // The temporary updater waits for the ordinary app shutdown, including remote/display recovery.
     public static func install(candidate: URL, destination: URL, parentPID: Int32) throws {
-        let deadline = Date().addingTimeInterval(120)
+        // After the readiness signal the helper owns the download, even on
+        // timeout or verification failure. The rollback copy lives elsewhere.
+        defer { discardCandidate(candidate) }
+        let deadline = ProcessInfo.processInfo.systemUptime + 120
         while kill(parentPID, 0) == 0 {
-            guard Date() < deadline else { throw UpdateError.appStillRunning }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw UpdateError.appStillRunning }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        try validateLocation(destination)
-        let identity = try UpdateSigningIdentity.read(from: destination)
-        guard let version = Bundle(url: candidate)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              let incoming = AppVersion(version),
-              let installed = Bundle(url: destination)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-              let current = AppVersion(installed), incoming > current else { throw UpdateError.invalidBundle }
-        try validateBundle(candidate, version: version, identity: identity)
+        let (incoming, identity) = try validateUpgrade(candidate: candidate, destination: destination)
         let parent = destination.deletingLastPathComponent()
         let staged = parent.appendingPathComponent(".Vela-update-\(UUID().uuidString).app")
         do {
             try FileManager.default.copyItem(at: candidate, to: staged)
-            try validateBundle(staged, version: version, identity: identity)
+            guard try validateBundle(staged, version: incoming.shortVersion, identity: identity) == incoming else {
+                throw UpdateError.invalidBundle
+            }
         } catch {
             try? FileManager.default.removeItem(at: staged)
             throw error
@@ -139,15 +169,28 @@ public enum UpdateInstaller {
         try replaceApplication(staged: staged, destination: destination) { app in
             _ = try run("/usr/bin/open", ["-n", app.path])
         }
-        discardCandidate(candidate)
+    }
+
+    private static func candidateDirectory(for candidate: URL) -> URL? {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.resolvingSymlinksInPath()
+        let name = candidate.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+        let prefix = "Vela-update-"
+        guard candidate.isFileURL, name.hasPrefix(prefix),
+              let uuid = UUID(uuidString: String(name.dropFirst(prefix.count))),
+              name == prefix + uuid.uuidString else { return nil }
+        let directory = root.appendingPathComponent(name, isDirectory: true)
+        let expected = directory.appendingPathComponent("extracted/Vela.app", isDirectory: true)
+        guard candidate.resolvingSymlinksInPath().path == expected.path,
+              let attributes = try? manager.attributesOfItem(atPath: directory.path),
+              attributes[.type] as? FileAttributeType == .typeDirectory,
+              (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700 else { return nil }
+        return directory
     }
 
     public static func discardCandidate(_ candidate: URL) {
-        let extracted = candidate.deletingLastPathComponent()
-        let directory = extracted.deletingLastPathComponent()
-        guard candidate.lastPathComponent == "Vela.app", extracted.lastPathComponent == "extracted",
-              directory.lastPathComponent.hasPrefix("Vela-update-"),
-              directory.deletingLastPathComponent().resolvingSymlinksInPath() == FileManager.default.temporaryDirectory.resolvingSymlinksInPath() else { return }
+        guard let directory = candidateDirectory(for: candidate) else { return }
         try? FileManager.default.removeItem(at: directory)
     }
 

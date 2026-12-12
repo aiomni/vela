@@ -7,6 +7,7 @@ import RemoteServer
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let defaults: UserDefaults
     let power = PowerController()
+    private let readWatchSafety: () -> (battery: DutyBattery?, heat: DutyHeat)
     var powerSourceObserver: PowerSourceChangeObserver?
     var wakeDuration: WakeDuration
     var idleThreshold: IdleThreshold
@@ -52,7 +53,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var terminationSignals: [DispatchSourceSignal] = []
 
     init(defaults: UserDefaults = .standard, remoteSettings: RemoteSettingsController? = nil,
-         lidClient: any LidSessionControlling = LidServiceClient()) {
+         lidClient: any LidSessionControlling = LidServiceClient(),
+         readWatchSafety: @escaping () -> (battery: DutyBattery?, heat: DutyHeat) = {
+             (PowerSafetyMonitor.battery(), PowerSafetyMonitor.heat())
+         }) {
+        self.readWatchSafety = readWatchSafety
         injectedRemoteSettings = remoteSettings
         self.defaults = defaults
         self.lidClient = lidClient
@@ -448,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func activateWatchMode(_ mode: KeepAwakeMode) {
         saveWatchMode(mode)
         if duty.source != .off {
-            applyDutyEffects(duty.select(duty.source, mode: mode, observation: watchObservation()))
+            applyDutyEffects(duty.changeMode(mode, observation: watchObservation()))
         }
         updateMenu()
     }
@@ -528,10 +533,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private func watchObservation(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> DutyObservation {
-        DutyObservation(now: now, busyAgents: latestAgents.busyNames,
-                        battery: PowerSafetyMonitor.battery(), heat: PowerSafetyMonitor.heat(),
-                        assertionHeld: power.isActuallyHeld(), assertionMode: power.mode,
-                        lidHeld: lidClient.isHeld, lidAvailable: lidClient.isAuthorized)
+        let safety = readWatchSafety()
+        return DutyObservation(now: now, busyAgents: latestAgents.busyNames,
+                               battery: safety.battery, heat: safety.heat,
+                               assertionHeld: power.isActuallyHeld(), assertionMode: power.mode,
+                               lidHeld: lidClient.isHeld, lidAvailable: lidClient.isAuthorized)
     }
 
     private func runWatchTick() {

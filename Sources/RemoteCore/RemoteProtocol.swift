@@ -25,6 +25,8 @@ public struct RemoteICECandidate: Codable, Sendable {
 }
 
 public struct RemoteInput: Codable, Sendable {
+    public static let maximumPacketBytes = 16_384
+    public static let maximumTextBytes = 8_192
     public var type: String
     public var action: String?
     public var x: Double?
@@ -48,6 +50,25 @@ public struct RemoteInput: Codable, Sendable {
         return input
     }
     public func validate() -> Bool {
+        if type == "text" { return encodedPacket() != nil }
+        return validFields()
+    }
+
+    public func encodedPacket(using encoder: JSONEncoder = JSONEncoder()) -> Data? {
+        guard validFields(), let packet = try? encoder.encode(self),
+              packet.count <= Self.maximumPacketBytes else { return nil }
+        return packet
+    }
+
+    /// Incoming JSON has already been escaped by its sender. Check its actual
+    /// bytes, since another encoder may use different optional escapes.
+    public static func decodePacket(_ packet: Data, using decoder: JSONDecoder) -> Self? {
+        guard packet.count <= maximumPacketBytes, let input = try? decoder.decode(Self.self, from: packet),
+              input.validFields() else { return nil }
+        return input
+    }
+
+    private func validFields() -> Bool {
         if leaseID != nil && (displayID == nil || type == "text") { return false }
         switch type {
         case "heartbeat":
@@ -66,7 +87,7 @@ public struct RemoteInput: Codable, Sendable {
         case "key":
             guard let code, KeyMap.macKeyCode[code] != nil, ["down", "up"].contains(action ?? "") else { return false }
         case "text":
-            guard let text, !text.isEmpty, text.utf8.count <= 8192 else { return false }
+            guard let text, !text.isEmpty, text.utf8.count <= Self.maximumTextBytes else { return false }
         case "release": break
         default: return false
         }

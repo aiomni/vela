@@ -34,7 +34,7 @@ final class SettingsSurface: NSView {
 private final class SettingsSectionHeading: NSView {
     init(_ title: String) {
         super.init(frame: .zero)
-        let label = NSTextField(labelWithString: title)
+        let label = LocalizationUI.label(title)
         label.font = .systemFont(ofSize: 13, weight: .semibold)
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
@@ -177,7 +177,7 @@ enum SettingsStyle {
         return surface
     }
 
-    static func heading(_ text: String) -> NSView { SettingsSectionHeading(text) }
+    static func heading(_ key: String) -> NSView { SettingsSectionHeading(key) }
 
     static func icon(_ page: SettingsPage, size: CGFloat) -> NSView {
         let tile = NSView(); tile.wantsLayer = true

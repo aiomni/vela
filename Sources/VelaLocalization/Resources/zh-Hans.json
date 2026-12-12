@@ -638,6 +638,8 @@
   "Request failed ({0})": "请求失败 ({0})",
   "Invalid host authentication method.": "主机认证方式无效。",
   "Vela custom password": "Vela 自定义密码",
+  "This text is too long to send. Split it into smaller parts.": "这段文字过长，请分段发送。",
+  "Text limit reached. Wait a second and try again.": "已达到文本发送上限，请等一秒后重试。",
   "Control channel congested. Recovering…": "控制通道拥塞，正在恢复…",
   "System full screen is unavailable. Filling the browser page instead.": "浏览器不支持系统全屏，已切换为铺满页面。",
   "Unable to enter full screen: {0}": "无法进入系统全屏：{0}",

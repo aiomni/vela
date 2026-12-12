@@ -46,6 +46,31 @@ struct ImmersiveLease {
     }
 }
 
+/// Track physical sides separately when AppKit only supplies aggregate flags.
+struct ModifierKeyState {
+    private var pressed = Set<UInt16>()
+    private static let modifierKeys: [UInt16: (NSEvent.ModifierFlags, UInt, UInt)] = [
+        54: (.command, UInt(NX_DEVICERCMDKEYMASK), UInt(NX_DEVICELCMDKEYMASK)),
+        55: (.command, UInt(NX_DEVICELCMDKEYMASK), UInt(NX_DEVICERCMDKEYMASK)),
+        56: (.shift, UInt(NX_DEVICELSHIFTKEYMASK), UInt(NX_DEVICERSHIFTKEYMASK)),
+        60: (.shift, UInt(NX_DEVICERSHIFTKEYMASK), UInt(NX_DEVICELSHIFTKEYMASK)),
+        58: (.option, UInt(NX_DEVICELALTKEYMASK), UInt(NX_DEVICERALTKEYMASK)),
+        61: (.option, UInt(NX_DEVICERALTKEYMASK), UInt(NX_DEVICELALTKEYMASK)),
+        59: (.control, UInt(NX_DEVICELCTLKEYMASK), UInt(NX_DEVICERCTLKEYMASK)),
+        62: (.control, UInt(NX_DEVICERCTLKEYMASK), UInt(NX_DEVICELCTLKEYMASK)),
+        57: (.capsLock, 0, 0)
+    ]
+
+    mutating func update(_ keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool? {
+        guard let (mask, side, other) = Self.modifierKeys[keyCode] else { return nil }
+        let down = flags.rawValue & (side | other) != 0
+            ? flags.rawValue & side != 0
+            : flags.contains(mask) && !pressed.contains(keyCode)
+        if down { pressed.insert(keyCode) } else { pressed.remove(keyCode) }
+        return down
+    }
+}
+
 /// Translate only supported physical inputs. No key characters or local text
 /// composition are read. The host's keyboard layout and input method own typing.
 struct ImmersiveInput {
@@ -58,7 +83,7 @@ struct ImmersiveInput {
 
     private(set) var position: CGPoint
     private var sequence: UInt64 = 0
-    private var pressedModifiers = Set<UInt16>()
+    private var modifierState = ModifierKeyState()
 
     init(position: CGPoint) {
         self.position = position
@@ -75,18 +100,6 @@ struct ImmersiveInput {
         if includeCapsLock && flags.contains(.capsLock) { result.append("capsLock") }
         return result
     }
-
-    private static let modifierKeys: [UInt16: (NSEvent.ModifierFlags, UInt, UInt)] = [
-        54: (.command, UInt(NX_DEVICERCMDKEYMASK), UInt(NX_DEVICELCMDKEYMASK)),
-        55: (.command, UInt(NX_DEVICELCMDKEYMASK), UInt(NX_DEVICERCMDKEYMASK)),
-        56: (.shift, UInt(NX_DEVICELSHIFTKEYMASK), UInt(NX_DEVICERSHIFTKEYMASK)),
-        60: (.shift, UInt(NX_DEVICERSHIFTKEYMASK), UInt(NX_DEVICELSHIFTKEYMASK)),
-        58: (.option, UInt(NX_DEVICELALTKEYMASK), UInt(NX_DEVICERALTKEYMASK)),
-        61: (.option, UInt(NX_DEVICERALTKEYMASK), UInt(NX_DEVICELALTKEYMASK)),
-        59: (.control, UInt(NX_DEVICELCTLKEYMASK), UInt(NX_DEVICERCTLKEYMASK)),
-        62: (.control, UInt(NX_DEVICERCTLKEYMASK), UInt(NX_DEVICELCTLKEYMASK)),
-        57: (.capsLock, 0, 0)
-    ]
 
     static func isSystemShortcut(_ keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
         let chord = flags.intersection([.command, .control, .option, .shift])
@@ -107,13 +120,8 @@ struct ImmersiveInput {
         case .keyDown: down = true
         case .keyUp: down = false
         case .flagsChanged:
-            guard let (mask, side, other) = Self.modifierKeys[keyCode] else { return .consume }
-            if flags.rawValue & (side | other) != 0 {
-                down = flags.rawValue & side != 0
-            } else {
-                down = flags.contains(mask) && !pressedModifiers.contains(keyCode)
-            }
-            if down { pressedModifiers.insert(keyCode) } else { pressedModifiers.remove(keyCode) }
+            guard let pressed = modifierState.update(keyCode, flags: flags) else { return .consume }
+            down = pressed
         default: return .consume
         }
         var input = RemoteInput(type: "key")

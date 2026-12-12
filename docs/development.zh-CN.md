@@ -9,7 +9,8 @@
 - macOS 26 或更高版本，以及 Swift 6 工具链／Xcode 命令行工具。
 - 首次解析固定版本的 Swift Package Manager 依赖需要网络。
 - 可使用的应用包需要固定代码签名证书。构建脚本优先读取 `SIGNING_IDENTITY`，其次读取 `.signing-identity.local`；不会回退到临时签名。
-- 网页单元测试需要 Node.js；翻译检查与浏览器模拟服务需要 Python 3。
+- 网页单元测试需要 Node.js，翻译检查与浏览器模拟服务需要 Python 3。
+- 已使用 Swift 6.2.1 和 macOS 26.1 SDK 通过全量 Swift 测试。TouchLab 在运行时检查 macOS 27 专有的触控滚动属性。
 
 ## 构建和运行
 
@@ -37,6 +38,14 @@ Vela.app/Contents/Applications/VelaConnect.app
 
 ## 自动发布
 
+[PR 验证工作流](../.github/workflows/validate.yml) 仅使用仓库读取权限，运行 Swift、Node.js 网页客户端、Python 和自托管信令测试，并构建官网。信令仅进行本地部署预演。
+
+版本标签通过 `VELA_RELEASE_TAG` 传入打包脚本，必须匹配 `VELA_VERSION`。脚本在签名前将完整标签和渠道写入两个应用的 `VelaReleaseTag` 和 `VelaReleaseChannel`，短版本号保留三段数字。可在本地检查两个应用的版本和构建号。
+
+```sh
+VELA_VERSION=1.2.3 VELA_BUILD_NUMBER=456 VELA_RELEASE_TAG=v1.2.3-rc.1 ./scripts/build-app.sh release Vela --offline-check
+```
+
 [Release 工作流](../.github/workflows/release.yml) 仅在推送 `v*` 版本标签时自动构建并发布，更新 `main` 不会触发构建或生成产物。也可在 Actions 手动运行，必须填写已有版本标签；勾选 `publish` 才会发布该标签的 Release。
 
 ```sh
@@ -63,7 +72,7 @@ swift build -c debug
 ./scripts/build-app.sh release Vela --offline-check
 ```
 
-未签名结构检查包位于 `.build/offline-bundle/Vela.app`。可用 `VELA_OUTPUT_DIR` 指定签名构建的输出目录。
+未指定版本参数时，两个应用使用相同的本地版本和构建号，当前为 `1.0.0 (2)`。未签名结构检查包位于 `.build/offline-bundle/Vela.app`。可用 `VELA_OUTPUT_DIR` 指定签名构建的输出目录。
 
 ## 官网开发
 
@@ -75,7 +84,7 @@ npm ci
 npm run dev
 ```
 
-本地预览地址为 `http://127.0.0.1:4173`。`npm test` 检查发布包选择，`npm run build` 生成 `website/dist/`。[Pages 工作流](../.github/workflows/pages.yml) 部署 `main` 上的官网变更。下载按钮从 GitHub Releases 选择已签名的 Apple 芯片版 DMG，API 不可用时使用随站点保存的版本。
+本地预览地址为 `http://127.0.0.1:4173`。`npm test` 检查发布包选择，`npm run build` 生成 `website/dist/`。[Pages 工作流](../.github/workflows/pages.yml) 部署 `main` 上的官网变更。下载按钮按三段数字比较查询结果中的正式版，只选择已上传且符合要求的 Apple 芯片签名 DMG。查询失败或候选版本较低时保留站点内置版本。
 
 ## 开发与检查
 
@@ -83,11 +92,16 @@ npm run dev
 swift test
 node --test Tests/WebClient/*.test.cjs
 python3 scripts/check-localization.py
+python3 scripts/check-companion.py
+python3 -m unittest discover -s Tests/Release -p 'test_*.py'
+python3 -m unittest discover -s Tests/TouchLab -p 'test_*.py'
+.build/debug/VelaConnect --viewport-test
+.build/debug/Vela --check-settings-controls
 .build/debug/Vela --watch-policy-test
 .build/debug/Vela --self-test
 ```
 
-原生自检会短暂创建真实电源断言与测试窗口，并在结束后释放，使用隔离的偏好和远控设置。实时 Metal 检查需要可见桌面；窗口被遮挡时，会明确报告未能判定。
+请在独立的可见桌面会话运行 `--self-test`。原生自检会短暂创建真实电源断言与测试窗口，并在结束后释放，使用隔离的偏好和远控设置。实时 Metal 检查需要可见桌面；窗口被遮挡时，会明确报告未能判定。
 
 无需改变真实桌面状态的浏览器模拟测试：
 
@@ -96,6 +110,8 @@ python3 Tests/WebClient/mock-server.py --port 8769
 ```
 
 在全新浏览器上下文打开 `http://127.0.0.1:8769`，分别加载 `/language-tests.js`、`/session-tests.js`、`/touch-tests.js`，调用 `runLocalizationChecks()`、`runPrivateSessionChecks()`、`runTouchChecks()`。语言检查应在全新页面首先运行。这些模拟会替换 WebRTC 与 API 调用，不会控制真实 Mac。
+
+另开全新浏览器上下文，先运行语言检查，再加载 `/reconnect-tests.js` 并调用 `await runReconnectChecks()`。重连检查结束时会退出模拟会话。
 
 英文 [AGENTS.md](../AGENTS.md) 说明架构、翻译约定和开发流程；[TESTING.txt](../TESTING.txt) 说明额外测试与现场操作边界。
 

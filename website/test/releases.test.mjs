@@ -56,3 +56,17 @@ test("excludes prereleases and untrusted or incomplete uploads", () => {
     { tag_name: "v1.0.0", assets: [diskImage("1.0.0", "signed", { size: 0 })] },
   ]), null);
 });
+
+test("orders stable triplets numerically across backports and partial uploads", () => {
+  const published = version => ({ tag_name: "v" + version, assets: [diskImage(version, "signed")] });
+  const list = [published("1.0.9"), published("1.0.10"), published("0.99.999"), published("1.0.2"),
+    { tag_name: "v2.0.0", assets: [diskImage("2.0.0", "signed", { state: "starter" })] }];
+  assert.equal(selectDownload(list).version, "1.0.10");
+  assert.equal(selectDownload(list.reverse()).version, "1.0.10");
+  const fallback = selectDownload([published("1.1.0")]);
+  assert.equal(selectDownload(list, fallback), fallback);
+  assert.equal(selectDownload([...list, published("1.2.3")], fallback).version, "1.2.3");
+  assert.equal(selectDownload([{tag_name: "v1.1.0", assets: [diskImage("1.1.0", "locally-signed")]}], fallback), fallback);
+  assert.equal(selectDownload([null, {}, {tag_name: "v4.0.0", assets: [null]}, published("01.2.3")]), null);
+  assert.equal(selectDownload(null, fallback), fallback);
+});

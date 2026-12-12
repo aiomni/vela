@@ -183,13 +183,27 @@ public struct CloudPair: Codable, Sendable {
     }
 }
 
+/// Optional v1 capability. The poll remains a GET and legacy peers continue
+/// to use the separate feedback endpoint.
+public struct RemoteStreamReport: Codable, Sendable {
+    public let mediaID: String
+    public let feedback: RemoteStreamFeedback
+    public init(mediaID: String, feedback: RemoteStreamFeedback) {
+        self.mediaID = mediaID
+        self.feedback = feedback
+    }
+}
+
 public struct CloudCall: Codable, Sendable {
     public let path: String
     public let body: Data?
     public let token: String?
     public let remembered: String?
-    public init(path: String, body: Data?, token: String?, remembered: String? = nil) {
+    public let pollFeedback: RemoteStreamReport?
+    public init(path: String, body: Data?, token: String?, remembered: String? = nil,
+                pollFeedback: RemoteStreamReport? = nil) {
         self.path = path; self.body = body; self.token = token; self.remembered = remembered
+        self.pollFeedback = pollFeedback
     }
 }
 

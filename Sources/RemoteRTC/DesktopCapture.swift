@@ -1,7 +1,6 @@
 import AppKit
 import ScreenCaptureKit
 import CoreMedia
-import CoreImage
 import ImageIO
 import WebRTC
 import RemoteCore
@@ -27,16 +26,21 @@ private final class DesktopFrameOutput: NSObject, SCStreamOutput, SCStreamDelega
     private var contentEpoch = UUID().uuidString
     private var contentVersion = 0
     var frameIdentity: DesktopFrameIdentity?
-    var losslessMarker: DesktopFrameMarker? {
-        queue.sync { latest.map { DesktopFrameMarker(epoch: contentEpoch, version: contentVersion,
-            width: CVPixelBufferGetWidth($0), height: CVPixelBufferGetHeight($0)) } }
-    }
-    func losslessSnapshot() -> (CVPixelBuffer, DesktopFrameMarker)? {
+    var losslessKey: DesktopLosslessKey? {
         queue.sync {
-            guard let latest, CVPixelBufferGetPixelFormatType(latest) == kCVPixelFormatType_32BGRA,
+            latest.map { pixels in
+                let marker = DesktopFrameMarker(epoch: contentEpoch, version: contentVersion,
+                    width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+                return DesktopLosslessKey(marker: marker, pixelFormat: CVPixelBufferGetPixelFormatType(pixels))
+            }
+        }
+    }
+    func losslessSnapshot(for key: DesktopLosslessKey) -> CVPixelBuffer? {
+        queue.sync {
+            guard let latest, key.marker.epoch == contentEpoch, key.marker.version == contentVersion,
+                  key.pixelFormat == kCVPixelFormatType_32BGRA, CVPixelBufferGetPixelFormatType(latest) == key.pixelFormat,
                   ProcessInfo.processInfo.systemUptime - cadence.lastContentChange >= 1.35 else { return nil }
-            return (latest, DesktopFrameMarker(epoch: contentEpoch, version: contentVersion,
-                width: CVPixelBufferGetWidth(latest), height: CVPixelBufferGetHeight(latest)))
+            return latest
         }
     }
     private var pending: (CVPixelBuffer, Int64, Bool)?
@@ -116,10 +120,12 @@ private final class DesktopFrameOutput: NSObject, SCStreamOutput, SCStreamDelega
         guard let (pixelBuffer, timestamp, changed) = frame else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - Double(timestamp) / 1_000_000_000 < 0.25 else { count("staleFramesDropped"); return }
-        if let latest, CVPixelBufferGetWidth(latest) != CVPixelBufferGetWidth(pixelBuffer) || CVPixelBufferGetHeight(latest) != CVPixelBufferGetHeight(pixelBuffer) {
+        if let latest, CVPixelBufferGetWidth(latest) != CVPixelBufferGetWidth(pixelBuffer) ||
+            CVPixelBufferGetHeight(latest) != CVPixelBufferGetHeight(pixelBuffer) ||
+            CVPixelBufferGetPixelFormatType(latest) != CVPixelBufferGetPixelFormatType(pixelBuffer) {
             contentEpoch = UUID().uuidString; contentVersion = 0; frameIdentity?.reset()
         }
-        if changed || latest == nil {
+        if changed || contentVersion == 0 {
             contentVersion += 1
             cadence.contentChanged(now: now)
             lock.lock(); counters["lastContentChangeMilliseconds"] = Int(now * 1000); lock.unlock()
@@ -157,7 +163,8 @@ public final class DesktopCapture {
     private var format: [String: Int] = [:]
     public var onError: ((String) -> Void)?
     public var frameIdentity: DesktopFrameIdentity?
-    public var losslessMarker: DesktopFrameMarker? { output?.losslessMarker }
+    var losslessKey: DesktopLosslessKey? { output?.losslessKey }
+    public var losslessMarker: DesktopFrameMarker? { losslessKey?.marker }
     public var diagnostics: [String: Int] { (output?.diagnostics ?? [:]).merging(format) { _, format in format } }
     public var isRunning: Bool { stream != nil && (output?.diagnostics["captureErrors"] ?? 0) == 0 }
     public func beginSessionTransition() { output?.beginSessionTransition() }
@@ -312,35 +319,21 @@ public final class DesktopCapture {
         output.source.adaptOutputFormat(toWidth: Int32(decision.width), height: Int32(decision.height), fps: Int32(decision.fps))
         format["width"] = decision.width; format["height"] = decision.height; format["fps"] = decision.fps
     }
-    nonisolated private static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
     public func losslessTiles() async -> [DesktopLosslessChunk] {
-        guard let (pixels, marker) = output?.losslessSnapshot() else { return [] }
-        let worker = Task.detached(priority: .utility) { () -> [DesktopLosslessChunk] in
-            guard let image = Self.sharedCIContext.createCGImage(CIImage(cvPixelBuffer: pixels),
-                from: CGRect(x: 0, y: 0, width: marker.width, height: marker.height), format: .RGBA8,
-                colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) else { return [] }
-            var packets: [DesktopLosslessChunk] = [], byteCount = 0
-            for y in stride(from: 0, to: marker.height, by: 512) {
-                for x in stride(from: 0, to: marker.width, by: 512) {
-                    if Task.isCancelled { return [] }
-                    let width = min(512, marker.width - x), height = min(512, marker.height - y)
-                    guard let tile = image.cropping(to: CGRect(x: x, y: y, width: width, height: height)) else { continue }
-                    let data = NSMutableData()
-                    guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { continue }
-                    CGImageDestinationAddImage(destination, tile, nil)
-                    guard CGImageDestinationFinalize(destination), data.length <= 131072 else { continue }
-                    byteCount += data.length
-                    guard byteCount <= 524288 else { return packets }
-                    let bytes = data as Data
-                    let count = (bytes.count + 8191) / 8192
-                    for part in 0..<count {
-                        packets.append(DesktopLosslessChunk(epoch: marker.epoch, version: marker.version,
-                            width: marker.width, height: marker.height, x: x, y: y, tileWidth: width, tileHeight: height,
-                            part: part, count: count, data: bytes.subdata(in: part * 8192..<min(bytes.count, (part + 1) * 8192))))
-                    }
-                }
+        guard let key = losslessKey, case .encoded(let chunks) = await encodeLossless(for: key) else { return [] }
+        return chunks
+    }
+
+    func encodeLossless(for key: DesktopLosslessKey) async -> DesktopLosslessResult {
+        guard let output, let pixels = output.losslessSnapshot(for: key) else { return .notReady }
+        let worker = Task.detached(priority: .utility) { () -> DesktopLosslessResult in
+            guard !Task.isCancelled else { return .cancelled }
+            guard var scan = DesktopLosslessEncoder(pixels: pixels, marker: key.marker) else { return .failed }
+            while !Task.isCancelled, output.losslessKey == key {
+                if let result = scan.encodeSlice() { return result }
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return .cancelled }
             }
-            return packets
+            return .cancelled
         }
         return await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
     }

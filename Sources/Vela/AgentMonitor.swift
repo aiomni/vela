@@ -26,15 +26,18 @@ struct AgentReport: Sendable {
         let busy: Bool
     }
     let entries: [Entry]
+    var samplesCPU = true
     var busyNames: String {
         Array(Set(entries.filter(\.busy).map(\.name))).sorted().joined(separator: ", ")
     }
     var diagnosticText: String {
         guard !entries.isEmpty else { return L("No local agents detected.") }
         return entries.map {
-            let cpuLabel = $0.cpuPercent.map { "CPU \(String(format: "%.1f", $0))%" } ?? L("Sampling CPU")
             let state = $0.busy ? L("Active") : L("Idle")
-            return "\($0.name) · PID \($0.pid) · \($0.reason) · \(cpuLabel) · \(state)"
+            let prefix = "\($0.name) · PID \($0.pid) · \($0.reason)"
+            guard samplesCPU else { return "\(prefix) · \(state)" }
+            let cpuLabel = $0.cpuPercent.map { "CPU \(String(format: "%.1f", $0))%" } ?? L("Sampling CPU")
+            return "\(prefix) · \(cpuLabel) · \(state)"
         }.joined(separator: "\n")
     }
 }
@@ -79,6 +82,12 @@ private func fastBasename(_ path: String) -> String {
     return String(path[..<end])
 }
 
+// These fixed ASCII path fragments come from the agent catalog. Executable
+// paths and individual argv strings are NUL-delimited by the kernel.
+private func containsPathMarker(_ path: String, markers: [String]) -> Bool {
+    markers.contains { strstr(path, $0) != nil }
+}
+
 private struct AgentProcess: Sendable {
     let pid: Int32
     let parent: Int32
@@ -109,7 +118,7 @@ private enum AgentCatalog {
         for kind in kinds {
             if kind.binaries.contains(process.basename) { return (kind, L("Executable name")) }
             if let argv0, kind.binaries.contains(argv0) { return (kind, "argv[0]") }
-            if kind.pathMarkers.contains(where: process.executable.contains) { return (kind, L("Installation path")) }
+            if containsPathMarker(process.executable, markers: kind.pathMarkers) { return (kind, L("Installation path")) }
         }
         guard runners.contains(process.basename), process.arguments.count > 1,
               !inlineFlags.contains(process.arguments[1]),
@@ -117,7 +126,7 @@ private enum AgentCatalog {
         else { return nil }
         let scriptName = fastBasename(script)
         for kind in kinds {
-            if kind.binaries.contains(scriptName) || kind.packageMarkers.contains(where: script.contains) {
+            if kind.binaries.contains(scriptName) || containsPathMarker(script, markers: kind.packageMarkers) {
                 return (kind, L("Script path"))
             }
         }
@@ -126,13 +135,37 @@ private enum AgentCatalog {
 }
 
 private enum ProcessProbe {
-    static func scan() -> [AgentProcess] {
+    /// Preserve argv[0] aliases and script runners. Most processes only need
+    /// the first argument, so avoid materializing the remaining arguments.
+    struct ArgumentFilter {
+        let binaries: Set<String>
+        let markers: [String]
+
+        init(kinds: [AgentKind]) {
+            binaries = Set(kinds.flatMap(\.binaries))
+            markers = kinds.flatMap(\.pathMarkers)
+        }
+
+        func matchesExecutable(path: String) -> Bool {
+            let name = fastBasename(path)
+            return AgentCatalog.runners.contains(name) || binaries.contains(name) ||
+                containsPathMarker(path, markers: markers)
+        }
+
+        func needsMore(path: String, argv0: String) -> Bool {
+            matchesExecutable(path: path) || binaries.contains(fastBasename(argv0))
+        }
+    }
+
+    static func scan(kinds: [AgentKind], mode: AgentActivityMode) -> [AgentProcess] {
+        let filter = ArgumentFilter(kinds: kinds)
         let byteCount = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), nil, 0)
         guard byteCount > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(byteCount) / MemoryLayout<pid_t>.stride + 64)
         let filled = pids.withUnsafeMutableBytes {
             proc_listpids(UInt32(PROC_UID_ONLY), getuid(), $0.baseAddress, Int32($0.count))
         }
+        guard filled > 0 else { return [] }
         let count = Int(filled) / MemoryLayout<pid_t>.stride
         var pathBytes = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
         var argBuffer = [UInt8](repeating: 0, count: 65_536)
@@ -140,14 +173,15 @@ private enum ProcessProbe {
         var result: [AgentProcess] = []
         result.reserveCapacity(count)
         for pid in pids.prefix(count) {
-            if let process = snapshot(pid, pathBytes: &pathBytes, argBuffer: &argBuffer) {
+            if let process = snapshot(pid, mode: mode, filter: filter, pathBytes: &pathBytes, argBuffer: &argBuffer) {
                 result.append(process)
             }
         }
         return result
     }
 
-    private static func snapshot(_ pid: pid_t, pathBytes: inout [UInt8], argBuffer: inout [UInt8]) -> AgentProcess? {
+    private static func snapshot(_ pid: pid_t, mode: AgentActivityMode, filter: ArgumentFilter,
+                                 pathBytes: inout [UInt8], argBuffer: inout [UInt8]) -> AgentProcess? {
         guard pid > 0 else { return nil }
         let pathLen = proc_pidpath(pid, &pathBytes, UInt32(pathBytes.count))
         guard pathLen > 0 else { return nil }
@@ -156,18 +190,26 @@ private enum ProcessProbe {
         if path.hasPrefix("/System/") || path.hasPrefix("/usr/libexec/") {
             args = []
         } else {
-            args = arguments(pid, limit: 16, buffer: &argBuffer)
+            args = arguments(pid, path: path, filter: filter, limit: 16, buffer: &argBuffer)
         }
-        var basic = proc_bsdinfo()
+        guard mode == .working else {
+            // Only working mode needs unrelated processes for its child tree.
+            guard !args.isEmpty || filter.matchesExecutable(path: path) else { return nil }
+            return .init(pid: pid, parent: 0, startToken: nil, executable: path, arguments: args, cpuNanoseconds: 0)
+        }
+        // Read the start token and CPU counters together, even if the PID is
+        // recycled while scanning. A restricted process may expose only BSD info.
+        var info = proc_taskallinfo()
+        let size = Int32(MemoryLayout<proc_taskallinfo>.size)
+        let sampled = proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, size) == size
+        var basic = info.pbsd
         let basicSize = Int32(MemoryLayout<proc_bsdinfo>.size)
-        let hasBasic = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &basic, basicSize) == basicSize
+        let hasBasic = sampled || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &basic, basicSize) == basicSize
         let parent: Int32 = hasBasic ? Int32(basic.pbi_ppid) : 0
-        let startToken: UInt64? = hasBasic
+        let startToken: UInt64? = sampled
             ? UInt64(basic.pbi_start_tvsec) * 1_000_000 + UInt64(basic.pbi_start_tvusec) : nil
-        var task = proc_taskinfo()
-        let taskSize = Int32(MemoryLayout<proc_taskinfo>.size)
-        let cpu: UInt64 = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, taskSize) == taskSize
-            ? (task.pti_total_user + task.pti_total_system) * timebase.0 / timebase.1 : 0
+        let task = info.ptinfo
+        let cpu = sampled ? (task.pti_total_user + task.pti_total_system) * timebase.0 / timebase.1 : 0
         return .init(pid: pid, parent: parent, startToken: startToken,
                      executable: path, arguments: args, cpuNanoseconds: cpu)
     }
@@ -178,7 +220,8 @@ private enum ProcessProbe {
         return (UInt64(info.numer), UInt64(max(1, info.denom)))
     }()
 
-    private static func arguments(_ pid: pid_t, limit: Int, buffer: inout [UInt8]) -> [String] {
+    private static func arguments(_ pid: pid_t, path: String, filter: ArgumentFilter, limit: Int,
+                                  buffer: inout [UInt8]) -> [String] {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = buffer.count
         var status = sysctl(&mib, 3, &buffer, &size, nil, 0)
@@ -200,7 +243,9 @@ private enum ProcessProbe {
         while index < size && result.count < min(argc, limit) {
             let start = index
             while index < size && buffer[index] != 0 { index += 1 }
-            result.append(String(decoding: buffer[start..<index], as: UTF8.self))
+            let argument = String(decoding: buffer[start..<index], as: UTF8.self)
+            if result.isEmpty && !filter.needsMore(path: path, argv0: argument) { return [] }
+            result.append(argument)
             index += 1
         }
         return result
@@ -218,6 +263,10 @@ private struct AgentActivityAnalyzer {
 
     mutating func analyze(_ processes: [AgentProcess], at now: TimeInterval, customNames: [String],
                           mode: AgentActivityMode = .working) -> AgentReport {
+        analyze(processes, at: now, kinds: AgentKind.all(custom: customNames), mode: mode)
+    }
+
+    private mutating func cpuActivity(_ processes: [AgentProcess], at now: TimeInterval) -> [Int32: Double] {
         let current = Dictionary(uniqueKeysWithValues: processes.compactMap { process -> (Int32, CpuSample)? in
             guard let startToken = process.startToken else { return nil }
             return (process.pid, CpuSample(startToken: startToken,
@@ -238,9 +287,19 @@ private struct AgentActivityAnalyzer {
                 }
             }
         }
+        return cpu
+    }
+
+    mutating func analyze(_ processes: [AgentProcess], at now: TimeInterval, kinds: [AgentKind],
+                          mode: AgentActivityMode) -> AgentReport {
         var children: [Int32: [AgentProcess]] = [:]
-        for process in processes { children[process.parent, default: []].append(process) }
-        let kinds = AgentKind.all(custom: customNames)
+        var cpu: [Int32: Double] = [:]
+        if mode == .working {
+            cpu = cpuActivity(processes, at: now)
+            for process in processes { children[process.parent, default: []].append(process) }
+        } else {
+            samples.removeAll()
+        }
         let entries: [AgentReport.Entry] = processes.compactMap { process in
             guard let (kind, reason) = AgentCatalog.match(process, kinds: kinds) else { return nil }
             // Headless Claude sessions without tools are often plugin helpers, not user work.
@@ -250,6 +309,9 @@ private struct AgentActivityAnalyzer {
                     process.arguments.indices.contains($0 + 1) && process.arguments[$0 + 1].isEmpty
                 }) {
                 return nil
+            }
+            if mode == .presence {
+                return .init(name: kind.name, pid: process.pid, reason: reason, cpuPercent: nil, busy: true)
             }
             var caffeinateDescendant = false
             var total = cpu[process.pid] ?? 0
@@ -265,15 +327,14 @@ private struct AgentActivityAnalyzer {
                 }
                 queue += children[child.pid, default: []]
             }
-            let measuredCPU = base != nil && hasCpuSample ? total : nil
+            let measuredCPU = hasCpuSample ? total : nil
             let active = caffeinateDescendant || (measuredCPU ?? 0) >= Self.cpuThreshold
-            let busy = mode == .presence || active
             let signal = caffeinateDescendant ? L("caffeinate child process") : active ? L("60-second CPU activity") : L("No work activity detected")
             return .init(name: kind.name, pid: process.pid,
                          reason: "\(reason) · \(signal)",
-                         cpuPercent: measuredCPU, busy: busy)
+                         cpuPercent: measuredCPU, busy: active)
         }
-        return AgentReport(entries: entries.sorted { ($0.name, $0.pid) < ($1.name, $1.pid) })
+        return AgentReport(entries: entries.sorted { ($0.name, $0.pid) < ($1.name, $1.pid) }, samplesCPU: mode == .working)
     }
 }
 
@@ -283,10 +344,15 @@ actor AgentMonitor {
     private var mode: AgentActivityMode = .working
 
     func setCustomNames(_ names: [String]) { customNames = names }
-    func setMode(_ newMode: AgentActivityMode) { mode = newMode }
+    func setMode(_ newMode: AgentActivityMode) {
+        guard mode != newMode else { return }
+        mode = newMode
+        analyzer = AgentActivityAnalyzer()
+    }
 
     func scan(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> AgentReport {
-        analyzer.analyze(ProcessProbe.scan(), at: now, customNames: customNames, mode: mode)
+        let kinds = AgentKind.all(custom: customNames)
+        return analyzer.analyze(ProcessProbe.scan(kinds: kinds, mode: mode), at: now, kinds: kinds, mode: mode)
     }
 }
 
@@ -348,7 +414,23 @@ func verifyAgentActivityAnalyzer() {
     precondition(scripts.entries.count == 1 && scripts.entries[0].pid == 103)
     precondition(!scripts.entries[0].busy)
     let presence = analyzer.analyze([script], at: start + 5, customNames: [], mode: .presence)
-    precondition(presence.entries.count == 1 && presence.entries[0].busy)
+    precondition(presence.entries.count == 1 && presence.entries[0].busy && !presence.samplesCPU)
+    precondition(!presence.diagnosticText.contains(L("Sampling CPU")))
+    let resumed = analyzer.analyze([script], at: start + 66, customNames: [])
+    precondition(resumed.entries[0].cpuPercent == nil)
+    let custom = process(109, 1, "/opt/wrapper", ["my-agent"], 100_000_000)
+    let filtered = process(110, 1, "/opt/wrapper", ["my-agent", "--tools", ""], 0)
+    let found = analyzer.analyze([custom, filtered, script, unrelated], at: start + 70,
+                                 customNames: ["my-agent"], mode: .presence)
+    precondition(found.entries.map(\.pid) == [103, 109] && found.entries.allSatisfy { $0.busy && $0.cpuPercent == nil })
+    let filter = ProcessProbe.ArgumentFilter(kinds: AgentKind.all(custom: ["my-agent"]))
+    precondition(filter.needsMore(path: "/opt/wrapper", argv0: "/bin/my-agent"))
+    precondition(filter.needsMore(path: "/opt/node", argv0: "node"))
+    precondition(filter.needsMore(path: "/opt/claude", argv0: "wrapper"))
+    precondition(!filter.needsMore(path: "/bin/sh", argv0: "sh"))
+    precondition(filter.matchesExecutable(path: "/Users/test/.local/share/claude/versions/1.2.3"))
+    precondition(filter.matchesExecutable(path: "/Applications/my-agent"))
+    precondition(!filter.matchesExecutable(path: "/System/Library/CoreServices/Other"))
 
     analyzer = AgentActivityAnalyzer()
     let headless = process(107, 1, "/opt/claude", ["claude", "--tools="], 0)

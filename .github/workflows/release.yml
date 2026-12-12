@@ -62,6 +62,7 @@ jobs:
       - name: Package application
         env:
           VELA_VERSION: ${{ steps.metadata.outputs.version }}
+          VELA_RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
           VELA_BUILD_NUMBER: ${{ steps.metadata.outputs.build }}
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}

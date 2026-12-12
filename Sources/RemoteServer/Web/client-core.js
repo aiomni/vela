@@ -70,7 +70,30 @@
     if(allowDown&&dy>=60&&dy>Math.abs(dx)*1.4&&deltas.every(p=>p.y>=40&&p.y>Math.abs(p.x)*1.2))return 'windows';
     return null;
   }
-  const api={modifierName,surfaceSize,point,viewportFeedback,touchPair,bitrate,upgradeH264SDP,fourFingerAction,validVirtualDisplay,receiverFeedback,verifiedHEVCCodecs};
+  // Keep only counts for the current session. Never queue or replay text.
+  function textSender(){
+    let recent=[];
+    return (text,send,now=performance.now())=>{
+      if(!text)return 'empty';
+      const encoder=new TextEncoder(),bytes=encoder.encode(text).byteLength;
+      const input={type:'text',text};
+      if(bytes>8192||encoder.encode(JSON.stringify(input)).byteLength>16384)return 'tooLong';
+      recent=recent.filter(entry=>now-entry.time<1000);
+      if(recent.reduce((sum,entry)=>sum+entry.bytes,bytes)>8192)return 'rateLimited';
+      if(!send(input))return 'rejected';
+      recent.push({time:now,bytes});
+      return 'sent';
+    };
+  }
+  function transientFailure(error){
+    return error?.status===408||error?.status===429||(error?.status>=500&&error.status<600)||
+      (!error?.status&&(error?.network===true||error?.name==='TimeoutError'));
+  }
+  function enqueueInput(channel,input){
+    if(channel?.readyState!=='open'||channel.bufferedAmount>=65536)return false;
+    try{channel.send(JSON.stringify(input));return true;}catch{return false;}
+  }
+  const api={textSender,transientFailure,enqueueInput,modifierName,surfaceSize,point,viewportFeedback,touchPair,bitrate,upgradeH264SDP,fourFingerAction,validVirtualDisplay,receiverFeedback,verifiedHEVCCodecs};
   if(typeof module!=='undefined')module.exports=api;
   root.RemoteClientCore=api;
 })(globalThis);

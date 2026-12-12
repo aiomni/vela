@@ -6,15 +6,24 @@ product="${2:-Vela}"
 offline_check="${3:-}"
 release_version="${VELA_VERSION:-}"
 release_build="${VELA_BUILD_NUMBER:-}"
+release_tag="${VELA_RELEASE_TAG:-}"
+release_channel=""
 if [[ -n "$release_version" && ! "$release_version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
     print -u2 -- 'VELA_VERSION must contain three numeric components.'; exit 1
 fi
 if [[ -n "$release_build" && ! "$release_build" =~ '^[0-9]+$' ]]; then
     print -u2 -- 'VELA_BUILD_NUMBER must be numeric.'; exit 1
 fi
+if [[ -n "$release_tag" ]]; then
+    release_channel="$(python3 scripts/release-metadata.py --bundle-channel)"
+fi
 apply_bundle_version() {
     [[ -z "$release_version" ]] || plutil -replace CFBundleShortVersionString -string "$release_version" "$1"
     [[ -z "$release_build" ]] || plutil -replace CFBundleVersion -string "$release_build" "$1"
+    if [[ -n "$release_tag" ]]; then
+        plutil -insert VelaReleaseTag -string "$release_tag" "$1"
+        plutil -insert VelaReleaseChannel -string "$release_channel" "$1"
+    fi
     return 0
 }
 signing_keychain_options=()
@@ -116,6 +125,19 @@ if [[ "$product" == "Vela" ]]; then
         fi
         plutil -lint "$remote_app/Contents/Info.plist"
     done
+    main_info="$app_dir/Contents/Info.plist"
+    controller_info="$app_dir/Contents/Applications/VelaConnect.app/Contents/Info.plist"
+    for field in CFBundleShortVersionString CFBundleVersion; do
+        main_value="$(plutil -extract "$field" raw -o - "$main_info")"
+        controller_value="$(plutil -extract "$field" raw -o - "$controller_info")"
+        [[ "$main_value" == "$controller_value" ]] || { print -u2 -- "Bundled apps disagree on $field"; exit 1; }
+    done
+    if [[ -n "$release_tag" ]]; then
+        for info in "$main_info" "$controller_info"; do
+            [[ "$(plutil -extract VelaReleaseTag raw -o - "$info")" == "$release_tag" ]]
+            [[ "$(plutil -extract VelaReleaseChannel raw -o - "$info")" == "$release_channel" ]]
+        done
+    fi
 fi
 if [[ -z "$offline_check" ]]; then
     # Keep codesign's certificate-bound requirement; never use identifier-only DRs.

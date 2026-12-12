@@ -7,6 +7,8 @@ Routine checks (run from the repository root):
   python3 scripts/check-localization.py
   python3 scripts/check-companion.py
   python3 -m unittest discover -s Tests/Release -p 'test_*.py'
+  python3 -m unittest discover -s Tests/TouchLab -p 'test_*.py'
+  .build/debug/VelaConnect --viewport-test
   .build/debug/Vela --check-settings-controls
   .build/debug/Vela --watch-policy-test
   .build/debug/Vela --self-test
@@ -24,15 +26,17 @@ controls should fit in both languages. Check native slider keyboard access and
 navigation history. Chinese navigation titles each contain two characters.
 
 The --watch-policy-test command exercises both Keep awake for submenus with
-isolated preferences and real, short-lived power assertions. It checks all
-eight choices, synchronized checkmarks, and expiry with simulated elapsed time.
+isolated preferences and real, short-lived power assertions. It uses simulated
+battery and thermal readings to check all eight choices, synchronized checkmarks,
+expiry with simulated elapsed time, and refusal at the battery threshold.
 Run with -velaLanguage en and -velaLanguage zh-Hans to check both languages.
 
 The native self-test briefly creates real IOKit power assertions and test windows,
 then releases them. It uses isolated preferences, remote settings, and login-item
 fakes. Live Metal drawable checks need a visible desktop; an obscured window makes
 those checks INCONCLUSIVE. These tests do not prove real unattended lock behavior.
-The native language switching check restores the original language selection.
+The native language checks use a process-only override and restore any language
+argument. They do not change the saved application preference.
 The focused --check-settings-controls command verifies native compact switches,
 hover scrollbar rendering, stable scrolling, companion visibility preferences,
 hover and selection in the companion's keep-awake mode popover, shortcut row states,
@@ -55,6 +59,13 @@ Open http://127.0.0.1:8769 in a fresh browser context. Load these scripts and ca
   /layout-tests.js   -> await runResponsiveLayoutMatrix()
   /mouse-sidebar-tests.js -> await runMouseSidebarChecks()
   /keyboard-layout-tests.js -> await runKeyboardLayoutChecks()
+For reconnect checks use a separate fresh context. Run localization checks, then
+load /reconnect-tests.js and call await runReconnectChecks(). This fixture ends
+the mock session. It covers short disconnects, bounded retries, stale responses,
+control-only failures, a stalled channel handshake, delayed logout, display
+changes, unsent input and the rolling text budget. The fixture accelerates
+retry timers. The normal control channel deadline is ten seconds.
+
 Run language checks first, on a fresh page. The layout matrix exercises the real
 web UI at 35 viewport sizes in an isolated mock session, reusing a single peer
 throughout.
@@ -97,7 +108,10 @@ identify the inputs or transition so a case can be reproduced directly.
 
 Bundle validation:
   zsh -n scripts/build-app.sh scripts/package-ci.sh scripts/create-dmg.sh
-  VELA_VERSION=1.2.3 VELA_BUILD_NUMBER=1 ./scripts/package-ci.sh
+  VELA_VERSION=1.2.3 VELA_BUILD_NUMBER=1 VELA_RELEASE_TAG=v1.2.3 ./scripts/package-ci.sh
+  VELA_VERSION=1.2.3 VELA_BUILD_NUMBER=2 VELA_RELEASE_TAG=v1.2.3-rc.1 ./scripts/build-app.sh release Vela --offline-check
+For a tagged build, check both apps for matching VelaReleaseTag and
+VelaReleaseChannel as well as CFBundleShortVersionString and CFBundleVersion.
 The CI packaging command without signing secrets creates unsigned testing DMG and ZIP files
 under .build/ci-release and does not replace dist or the installed app. Check both
 bundle versions, the embedded controller, and SHA256SUMS. The release tests assert
@@ -235,11 +249,18 @@ is recorded separately in Design/vela-expression-restoration-2026-11-03.md.
 Desktop streaming quality (synthetic, no desktop capture or input injection):
   swift test --filter RemoteStreamQualityTests
   swift test --filter DesktopStreamMetricsTests
+  swift test --filter LosslessTileViewTests
+  swift test --filter DesktopLosslessSenderTests
+  VELA_SYNTHETIC_STATIC_30S=1 swift test --filter DesktopLosslessSenderTests.testStaticNoiseThenNewSolidFrame
   swift test --filter RemoteServerTests.testWebRTC4KVideoAndControlOverRealPeerConnection
   node --test Tests/WebClient/lossless.test.cjs
 These cover pressure/recovery hysteresis, viewport budgets, bounded refinement,
 interval/reset statistics, native and browser stale-tile rejection, HEVC hardware
 probe gating, and actual H.264 SEI identity through encrypted 4K RTP transport.
+The 30-second test sends one update per second for a synthetic 2560x1440 noise
+frame. Expect one completed scan, zero packets, no running flush timer and fresh
+packets when a solid image replaces it. The 4K peer check closes the reliable
+channel while synthetic video continues. Its input sink never posts system events.
 The optional browser harness is skipped during routine swift test. To exercise
 real browser decoding and synchronized PNG composition, run in two terminals:
   VELA_SYNTHETIC_BROWSER_PORT=18873 VELA_SYNTHETIC_BROWSER_INFO=/tmp/vela-synthetic-browser-info.json swift test --filter DesktopBrowserTransportTests
@@ -422,8 +443,9 @@ Software update validation:
   python3 Tests/Updates/run-signed-fixture.py
 
 The signed update fixture requires the existing fixed signing configuration.
-It builds inert test bundles in a temporary directory, replaces one fixture,
-and relaunches it through LaunchServices. It does not touch installed apps,
+It builds inert bundles in a temporary directory, verifies a numeric upgrade
+and a same-version prerelease promotion, checks rejection of mismatched tags,
+downgrades and replays, and relaunches through LaunchServices. It does not touch installed apps,
 start a remote host, capture input, or acquire keep-awake assertions.
 No signing credentials are printed or stored in the fixtures.
 

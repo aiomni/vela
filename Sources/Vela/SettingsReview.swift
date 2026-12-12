@@ -11,10 +11,28 @@ private final class SettingsReviewLoginItem: LoginItemServicing {
     func openSettings() {}
 }
 
+/// Development probes can change the active language even when launched with
+/// a language argument. They never write the application's saved preference.
+@MainActor
+struct PreviewLanguage {
+    private let original = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[Localization.preferenceKey]
+
+    func select(_ language: VelaLanguage) { apply(language.rawValue) }
+    func restore() { apply(original) }
+
+    private func apply(_ value: Any?) {
+        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments[Localization.preferenceKey] = value
+        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        NotificationCenter.default.post(name: Localization.didChange, object: nil)
+    }
+}
+
 /// Visual review uses private preferences and remote files, without registering
 /// a hotkey, starting a listener, or acquiring a power assertion.
 @MainActor
 final class SettingsReview: NSObject, NSApplicationDelegate {
+    private let previewLanguage = PreviewLanguage()
     private var settings: SettingsController!
     private var pet: PetController!
     private let suite = "Vela.SettingsReview.\(UUID().uuidString)"
@@ -52,10 +70,7 @@ final class SettingsReview: NSObject, NSApplicationDelegate {
     @objc private func changeReviewLanguage() {
         let index = settings.languagePicker.indexOfSelectedItem
         guard VelaLanguage.allCases.indices.contains(index) else { return }
-        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        arguments[Localization.preferenceKey] = VelaLanguage.allCases[index].rawValue
-        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
-        NotificationCenter.default.post(name: Localization.didChange, object: nil)
+        previewLanguage.select(VelaLanguage.allCases[index])
         settings.refreshLocalizedState()
         settings.window.title = L("Vela Settings — Preview")
     }

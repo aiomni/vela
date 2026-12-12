@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import sys
 
 
 def metadata(tag, build, publish):
@@ -23,8 +24,18 @@ def metadata(tag, build, publish):
             "publish": str(publish).lower(), "prerelease": str(prerelease).lower()}
 
 
+def bundle_channel(tag, version):
+    release = metadata(tag, "1", False)
+    if release["version"] != version:
+        raise ValueError("VELA_RELEASE_TAG must match VELA_VERSION")
+    return "prerelease" if release["prerelease"] == "true" else "stable"
+
+
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["--bundle-channel"]:
+            print(bundle_channel(os.environ["VELA_RELEASE_TAG"], os.environ["VELA_VERSION"]))
+            sys.exit(0)
         result = metadata(os.environ.get("RELEASE_TAG", ""), os.environ["GITHUB_RUN_NUMBER"],
                           os.environ.get("PUBLISH_RELEASE") == "true")
         if result["tag"]:

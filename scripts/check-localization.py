@@ -14,11 +14,16 @@ native = json.loads((ROOT / "Sources/VelaLocalization/Resources/zh-Hans.json").r
 web = json.loads((ROOT / "Sources/RemoteServer/Web/locales/zh-Hans.json").read_text())
 if native != web:
     errors.append("Native and web translation catalogs differ")
+by_translation = {}
 for english, chinese in native.items():
+    by_translation.setdefault(chinese, []).append(english)
     if HAN.search(english) or not chinese:
         errors.append(f"Invalid catalog entry: {english!r}")
     if sorted(SLOTS.findall(english)) != sorted(SLOTS.findall(chinese)):
         errors.append(f"Placeholder mismatch: {english!r}")
+for keys in by_translation.values():
+    if len(keys) > 1:
+        print("Shared translation, retain the original UI key:", ", ".join(sorted(keys)))
 for directory in ["Sources", "Tests", "scripts"]:
     for path in (ROOT / directory).rglob("*"):
         if path.suffix in {".swift", ".m", ".h", ".metal", ".js", ".cjs", ".html", ".css", ".py", ".sh"}:

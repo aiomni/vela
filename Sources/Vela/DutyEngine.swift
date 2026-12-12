@@ -62,6 +62,9 @@ struct DutyEngine {
     private var reacquireAttempts = 0
 
     mutating func select(_ newSource: DutySource, mode: KeepAwakeMode, observation: DutyObservation) -> [DutyEffect] {
+        if newSource == source, source != .off, phase != .fault {
+            return changeMode(mode, observation: observation)
+        }
         source = newSource
         requestedMode = mode
         effectiveMode = mode
@@ -72,6 +75,13 @@ struct DutyEngine {
         warnedHeat = false
         reacquireAttempts = 0
         faultReason = nil
+        return tick(observation)
+    }
+
+    /// A preference change never starts a new session or clears a safety interlock.
+    mutating func changeMode(_ mode: KeepAwakeMode, observation: DutyObservation) -> [DutyEffect] {
+        requestedMode = mode
+        effectiveMode = mode
         return tick(observation)
     }
 

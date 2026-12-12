@@ -83,11 +83,7 @@ final class TouchReceiver: NSObject, NSGestureRecognizerDelegate {
         scroll.frame = NSRect(x: 20, y: 20, width: 640, height: 410)
         scroll.hasVerticalScroller = true
         scroll.documentView = surface
-        if #available(macOS 27, *) {
-            scroll.isTouchScrollingEnabled = true
-            scroll.minimumNumberOfTouchesForScrolling = 1
-            scroll.maximumNumberOfTouchesForScrolling = 1
-        }
+        let touchScrollingEnabled = configureTouchScrolling()
         root.addSubview(scroll)
         for row in 0..<40 {
             let label = NSTextField(labelWithString: L("Touch test row {0}", String(row + 1)))
@@ -117,11 +113,19 @@ final class TouchReceiver: NSObject, NSGestureRecognizerDelegate {
         surface.addGestureRecognizer(click)
         evidence.values["receiverConfigured"] = true
         evidence.values["receiverUsesDirectGestureRecognizer"] = true
-        if #available(macOS 27, *) {
-            evidence.values["standardTouchScrollingEnabled"] = scroll.isTouchScrollingEnabled
-        } else {
-            evidence.values["standardTouchScrollingEnabled"] = false
-        }
+        evidence.values["standardTouchScrollingEnabled"] = touchScrollingEnabled
+    }
+
+    // Resolve the public macOS 27 properties at runtime so the lab also builds with the 26 SDK.
+    private func configureTouchScrolling() -> Bool {
+        guard #available(macOS 27, *) else { return false }
+        let selectors = ["setTouchScrollingEnabled:", "isTouchScrollingEnabled",
+                         "setMinimumNumberOfTouchesForScrolling:", "setMaximumNumberOfTouchesForScrolling:"]
+        guard selectors.allSatisfy({ scroll.responds(to: NSSelectorFromString($0)) }) else { return false }
+        scroll.setValue(true, forKey: "touchScrollingEnabled")
+        scroll.setValue(1, forKey: "minimumNumberOfTouchesForScrolling")
+        scroll.setValue(1, forKey: "maximumNumberOfTouchesForScrolling")
+        return scroll.value(forKey: "touchScrollingEnabled") as? Bool == true
     }
 
     func show() {

@@ -46,11 +46,14 @@ public final class RemotePeer: NSObject {
     public var onEnhancement: ((Data) -> Void)?
     public var onInput: ((Data, Bool) -> Void)?
     public var onInputChannelClosed: (() -> Void)?
+    public var onInputChannelsReady: (() -> Void)?
     public var onState: ((RTCPeerConnectionState) -> Void)?
     public var onVideo: ((RTCVideoTrack) -> Void)?
     public var onCandidate: ((RemoteICECandidate) -> Void)?
     public var onMessage: ((Data) -> Void)?
     private var channels: [String: RTCDataChannel] = [:]
+    private var inputClosureReported = false
+    var controlChannel: RTCDataChannel? { channels["control"] }
     private var sender: RTCRtpSender?
     private var lastMaximumBitrate: Int?
     private let inputEncoder = JSONEncoder()
@@ -212,22 +215,27 @@ public final class RemotePeer: NSObject {
         return statistics
     }
     public func send(_ data: Data, pointer: Bool = false) -> Bool {
-        guard !closed, let channel = channels[pointer ? "pointer" : "control"],
+        guard !closed, let channel = pointer ? channels["pointer"] : controlChannel,
               channel.readyState == .open, channel.bufferedAmount < 65536 else { return false }
         return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
     public var enhancementReady: Bool { channels["enhancement"]?.readyState == .open }
     public func sendEnhancement(_ data: Data) -> Bool {
         guard !closed, data.count <= 16384, let channel = channels["enhancement"], channel.readyState == .open,
-              channel.bufferedAmount < 32768, (channels["control"]?.bufferedAmount ?? 0) < 4096 else { return false }
+              channel.bufferedAmount < 32768, (controlChannel?.bufferedAmount ?? 0) < 4096 else { return false }
         return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
     public var inputChannelsReady: Bool {
-        !closed && channels["control"]?.readyState == .open && channels["pointer"]?.readyState == .open
+        !closed && !inputClosureReported && controlChannel?.readyState == .open && channels["pointer"]?.readyState == .open
     }
+    public func closeInputChannels() {
+        controlChannel?.close()
+        channels["pointer"]?.close()
+    }
+
     @discardableResult
     public func sendInput(_ input: RemoteInput) -> Bool {
-        guard input.validate(), let data = try? inputEncoder.encode(input) else { return false }
+        guard let data = input.encodedPacket(using: inputEncoder) else { return false }
         return send(data, pointer: input.type == "pointer" && input.action == "move")
     }
     public func sendReceipt(_ receipt: RemoteInputReceipt) -> Bool {
@@ -249,6 +257,7 @@ public final class RemotePeer: NSObject {
         guard ["control", "pointer", "enhancement"].contains(channel.label), channels[channel.label] == nil else { channel.close(); return }
         channels[channel.label] = channel
         channel.delegate = self
+        if channel.label != "enhancement", inputChannelsReady { onInputChannelsReady?() }
     }
 }
 
@@ -290,14 +299,19 @@ extension RemotePeer: RTCPeerConnectionDelegate {
 extension RemotePeer: RTCDataChannelDelegate {
     nonisolated public func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         let label = dataChannel.label, state = dataChannel.readyState, identity = ObjectIdentifier(dataChannel)
-        guard label == "control" || label == "pointer", state == .closing || state == .closed else { return }
+        guard label == "control" || label == "pointer", state == .open || state == .closing || state == .closed else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.closed, let channel = self.channels[label], ObjectIdentifier(channel) == identity else { return }
-            self.onInputChannelClosed?()
+            if state == .open {
+                if self.inputChannelsReady { self.onInputChannelsReady?() }
+            } else if !self.inputClosureReported {
+                self.inputClosureReported = true
+                self.onInputChannelClosed?()
+            }
         }
     }
     nonisolated public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard buffer.data.count <= 16384 else { return }
+        guard buffer.data.count <= RemoteInput.maximumPacketBytes else { return }
         let data = buffer.data
         let label = dataChannel.label, identity = ObjectIdentifier(dataChannel)
         // Preserve the ordered channel's callback order through the main-actor hop.

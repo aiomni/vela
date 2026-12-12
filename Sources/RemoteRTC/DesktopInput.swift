@@ -56,8 +56,7 @@ public final class DesktopInput {
     public func receive(_ data: Data, pointerChannel: Bool, acknowledge: ((RemoteInputReceipt) -> Bool)? = nil) {
         guard enabled else { return }
         guard eventSink != nil || CGPreflightPostEventAccess() else { releaseAll(); return }
-        guard data.count <= 16384,
-              let input = try? decoder.decode(RemoteInput.self, from: data), input.validate() else { return }
+        guard let input = RemoteInput.decodePacket(data, using: decoder) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if now - second >= 1 { second = now; events = 0; textBudget = 0 }
         events += 1
@@ -130,7 +129,7 @@ public final class DesktopInput {
             post(event, flags: flags)
         case "text":
             textBudget += input.text!.utf8.count
-            guard textBudget <= 8192 else { return }
+            guard textBudget <= RemoteInput.maximumTextBytes else { return }
             // Use committed Unicode; do not touch the system clipboard or record keystrokes.
             for character in input.text! {
                 let units = Array(String(character).utf16)

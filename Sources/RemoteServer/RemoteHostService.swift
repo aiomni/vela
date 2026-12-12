@@ -154,7 +154,7 @@ public final class RemoteHostService {
         desktopSession.available && desktopSession.loginDone && desktopSession.onConsole
     }
     private var inputReady: Bool {
-        consoleAvailable && peer != nil && capture.isRunning && !needsCaptureRebuild && !rebuildingCapture &&
+        consoleAvailable && peer?.inputChannelsReady == true && capture.isRunning && !needsCaptureRebuild && !rebuildingCapture &&
             !operationInFlight && !teardownInFlight && !suspended &&
             !blackout.isPresentingAuthentication &&
             (!companionBlackoutActive || blackout.isIsolated) &&
@@ -1146,7 +1146,7 @@ public final class RemoteHostService {
             try await capture.waitForFirstFrame()
             guard self.peer === peer, blackout.isActive else { throw RemoteError.message("Physical displays restored.") }
             input.displayID = virtualDisplay.id; needsCaptureRebuild = false
-            input.enabled = CGPreflightPostEventAccess() && peer.connectionState == .connected && sessionActive
+            input.enabled = CGPreflightPostEventAccess() && peer.inputChannelsReady && peer.connectionState == .connected && sessionActive
             status.message = "Physical displays are off. Remote control continues on the virtual display; local input restores them."
             record("physical-displays-disabled", ["virtualID": String(virtualDisplay.id)])
             publish()
@@ -1205,7 +1205,16 @@ public final class RemoteHostService {
                        "offer", "candidate", "poll", "stream-feedback", "display", "logout", "disconnect",
                        "session/restore-displays"]
         guard let pair = cloud.registration?.pair, allowed.contains(call.path),
-              (try? RememberedBrowsers(files: files, scope: .cloud).validate(pair.remembered, binding: cloudBinding())) == true else {
+              let binding = try? cloudBinding() else { return CloudReply(status: 401, body: Data()) }
+        // Each call checks the persisted grant. Do the file I/O off the main
+        // actor and recheck pairing, binding and session ownership on return.
+        let store = RememberedBrowsers(files: files, scope: .cloud)
+        let epoch = authenticationEpoch
+        let valid = await Task.detached {
+            (try? store.validate(pair.remembered, binding: binding)) == true
+        }.value
+        guard valid, !Task.isCancelled, authenticationEpoch == epoch, cloud.registration?.pair?.key == pair.key,
+              cloud.registration?.pair?.remembered == pair.remembered, (try? cloudBinding()) == binding else {
             return CloudReply(status: 401, body: Data())
         }
         if call.path == "device/resume" {
@@ -1230,7 +1239,7 @@ public final class RemoteHostService {
         let request = RemoteRequest(method: call.body == nil ? "GET" : "POST", path: "/api/" + call.path,
             host: authority, origin: "https://" + authority, authorization: call.token.map { "Bearer " + $0 },
             contentType: "application/json", body: call.body ?? Data(), address: "cloud", cookie: cookie)
-        let reply = await handle(request, cloudTransport: true)
+        let reply = await handle(request, cloudTransport: true, pollFeedback: call.pollFeedback)
         if call.path == "device/resume", reply.status == 200,
            let result = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any],
            let token = result["token"] as? String {
@@ -1247,7 +1256,19 @@ public final class RemoteHostService {
         await handle(request, cloudTransport: false)
     }
 
-    private func handle(_ request: RemoteRequest, cloudTransport: Bool) async -> RemoteResponse {
+    private func applyFeedback(_ report: RemoteStreamReport, token: String) -> RemoteResponse? {
+        guard controller == token, mediaID == report.mediaID, peer != nil else {
+            return .error("The connection is no longer valid.", status: 409)
+        }
+        guard report.feedback.isValid else { return .error("Invalid streaming feedback.", status: 400) }
+        streamFeedback = report.feedback
+        feedbackReceivedAt = now
+        if let preference = report.feedback.preference { qualityController.setPreference(preference) }
+        return nil
+    }
+
+    private func handle(_ request: RemoteRequest, cloudTransport: Bool,
+                        pollFeedback: RemoteStreamReport? = nil) async -> RemoteResponse {
         guard configuration.enabled, server != nil else { return .error("Remote control is off.", status: 503) }
         guard LocalNetwork.allowsAuthority(request.host, addresses: addresses, port: configuration.port),
               request.origin == nil || request.origin == "https://\(request.host)" else {
@@ -1291,15 +1312,8 @@ public final class RemoteHostService {
             case ("GET", "/api/stream-capabilities"):
                 return .json(await DesktopHEVC.capability.value.diagnostics)
             case ("POST", "/api/stream-feedback"):
-                struct Payload: Decodable { let mediaID: String; let feedback: RemoteStreamFeedback }
-                let payload = try JSONDecoder().decode(Payload.self, from: request.body)
-                guard controller == token, mediaID == payload.mediaID, peer != nil else {
-                    return .error("The connection is no longer valid.", status: 409)
-                }
-                guard payload.feedback.isValid else { return .error("Invalid streaming feedback.", status: 400) }
-                streamFeedback = payload.feedback; feedbackReceivedAt = now
-                if let preference = payload.feedback.preference { qualityController.setPreference(preference) }
-                return .json(["ok": true])
+                let report = try JSONDecoder().decode(RemoteStreamReport.self, from: request.body)
+                return applyFeedback(report, token: token) ?? .json(["ok": true])
             case ("GET", "/api/displays"):
                 guard CGPreflightScreenCaptureAccess() else { return .error("Grant Vela Screen Recording access on the host Mac. If already granted, quit and reopen Vela.", status: 403) }
                 return .json(try await displaysForConnection(token: token))
@@ -1331,6 +1345,9 @@ public final class RemoteHostService {
                     let input: [String: Int]
                     let session: SessionInfo
                     let displays: [RemoteDisplay]
+                }
+                if cloudTransport, let pollFeedback, let error = applyFeedback(pollFeedback, token: token) {
+                    return error
                 }
                 if controller == token { lastHeartbeat = now }
                 return .json(Poll(candidates: controller == token ? (peer?.localCandidates ?? []) : [],
@@ -1390,7 +1407,7 @@ public final class RemoteHostService {
                 }
                 input.displayID = payload.displayID
                 needsCaptureRebuild = false
-                input.enabled = CGPreflightPostEventAccess() && consoleAvailable
+                input.enabled = CGPreflightPostEventAccess() && consoleAvailable && peer.inputChannelsReady && peer.connectionState == .connected
                 peer.configureBitrate(maximum: payload.quality.bitrate, fps: payload.quality.fps)
                 selectedQuality = payload.quality
                 return .json(["ok": true])
@@ -1635,7 +1652,11 @@ public final class RemoteHostService {
             }
             peer.onInputChannelClosed = { [weak self, weak peer] in
                 guard let self, let peer, self.peer === peer else { return }
-                self.input.releaseAll()
+                self.input.enabled = false
+            }
+            peer.onInputChannelsReady = { [weak self, weak peer] in
+                guard let self, let peer, self.peer === peer else { return }
+                self.input.enabled = self.inputReady && peer.connectionState == .connected && CGPreflightPostEventAccess()
             }
             peer.onState = { [weak self, weak peer] state in
                 guard let self, let peer, self.peer === peer else { return }
@@ -1694,6 +1715,7 @@ public final class RemoteHostService {
             if usePrivacy, peer.connectionState == .connected { privateReconnectDeadline = nil }
             status.state = "connecting"; status.message = "Establishing a live connection"; publish()
             var response = ["sdp": answer, "mediaID": mediaID]
+            if token == cloudSession { response["pollFeedback"] = "1" }
             if offer.immersiveControl == true {
                 response["immersiveControl"] = "1"
                 response["computerName"] = Host.current().localizedName ?? "Mac"
@@ -1841,7 +1863,7 @@ public final class RemoteHostService {
             virtualDisplay = display; candidate = nil
             selectedIdentity = DesktopDisplayIdentity(displayID: display.id); selectedDisplayID = display.id; needsCaptureRebuild = false
             input.displayID = display.id
-            input.enabled = CGPreflightPostEventAccess() && peer.connectionState == .connected
+            input.enabled = CGPreflightPostEventAccess() && peer.inputChannelsReady && peer.connectionState == .connected
             oldVirtual?.close()
             return .json(DisplayChange(displayID: display.id, displays: currentDisplays()))
         } catch {
@@ -1850,7 +1872,7 @@ public final class RemoteHostService {
                     try await capture.start(source: source, displayID: originalDisplayID, quality: quality, limit: peer.captureLimit)
                     if self.peer === peer {
                         input.displayID = originalDisplayID
-                        input.enabled = CGPreflightPostEventAccess() && peer.connectionState == .connected
+                        input.enabled = CGPreflightPostEventAccess() && peer.inputChannelsReady && peer.connectionState == .connected
                     }
                 } catch { if self.peer === peer { await disconnect() } }
             }
@@ -1885,7 +1907,7 @@ public final class RemoteHostService {
             guard self.peer === peer, sessionActive, !suspended else { throw RemoteError.message("Connection ended.") }
             input.displayID = fallback.id
             selectedIdentity = DesktopDisplayIdentity(displayID: fallback.id); selectedDisplayID = fallback.id; needsCaptureRebuild = false
-            input.enabled = CGPreflightPostEventAccess() && peer.connectionState == .connected
+            input.enabled = CGPreflightPostEventAccess() && peer.inputChannelsReady && peer.connectionState == .connected
             self.virtualDisplay = nil; preVirtualIdentity = nil; virtualDisplay.close()
             return .json(DisplayChange(displayID: fallback.id, displays: describeDisplays(remaining)))
         } catch {
@@ -1894,7 +1916,7 @@ public final class RemoteHostService {
                 try? await capture.start(source: source, displayID: virtualDisplay.id, quality: selectedQuality, limit: peer.captureLimit)
                 if self.peer === peer {
                     input.displayID = virtualDisplay.id
-                    input.enabled = CGPreflightPostEventAccess() && peer.connectionState == .connected && capture.displayID == virtualDisplay.id
+                    input.enabled = CGPreflightPostEventAccess() && peer.inputChannelsReady && peer.connectionState == .connected && capture.displayID == virtualDisplay.id
                 }
             }
             return .error(error.localizedDescription, status: 500)

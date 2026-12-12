@@ -11,12 +11,22 @@ public enum VirtualDisplayRole {
 }
 
 @MainActor
-enum VirtualDisplayRegistration {
+final class VirtualDisplayRegistration {
+    static let shared = VirtualDisplayRegistration(defaults: .standard, cleanup: { await clean($0) })
+
+    private let defaults: UserDefaults
+    private let cleanup: @Sendable ([String]) async -> Set<String>
+
+    init(defaults: UserDefaults, cleanup: @escaping @Sendable ([String]) async -> Set<String>) {
+        self.defaults = defaults
+        self.cleanup = cleanup
+    }
+
     nonisolated private static let logger = Logger(subsystem: "app.aiomni.awakepet", category: "VirtualDisplayRegistration")
-    private static let defaultsKey = "velaOwnedDisplayRegistrations"
-    private static var reserved = Set<UInt32>()
-    private static var pending: [UInt32: String] = [:]
-    private static var worker: Task<Void, Never>?
+    private let defaultsKey = "velaOwnedDisplayRegistrations"
+    private var reserved = Set<UInt32>()
+    private var pending: [UInt32: String] = [:]
+    private var worker: Task<Void, Never>?
 
     static func serialBase(role: VirtualDisplayRole, physicalUUID: String?, user: uid_t) -> UInt32 {
         let scope: String
@@ -44,16 +54,16 @@ enum VirtualDisplayRegistration {
         return CFUUIDCreateString(nil, uuid) as String
     }
 
-    static func reserve(role: VirtualDisplayRole, physical: CGDirectDisplayID?) -> UInt32? {
-        let source = physical.flatMap(uuid(of:))
-        guard physical == nil || source != nil, let online = onlineDisplays() else { return nil }
-        let base = serialBase(role: role, physicalUUID: source, user: getuid())
+    func reserve(role: VirtualDisplayRole, physical: CGDirectDisplayID?) -> UInt32? {
+        let source = physical.flatMap(Self.uuid(of:))
+        guard physical == nil || source != nil, let online = Self.onlineDisplays() else { return nil }
+        let base = Self.serialBase(role: role, physicalUUID: source, user: getuid())
         let occupied = Set(online.filter { CGDisplayVendorNumber($0) == 0x4157 && CGDisplayModelNumber($0) == 1 }
             .map { CGDisplaySerialNumber($0) })
         return reserve(base: base, occupied: occupied)
     }
 
-    static func reserve(base: UInt32, occupied: Set<UInt32>) -> UInt32? {
+    func reserve(base: UInt32, occupied: Set<UInt32>) -> UInt32? {
         for slot in UInt32(0)..<4 {
             let serial = base + slot
             if !occupied.contains(serial), reserved.insert(serial).inserted { return serial }
@@ -61,38 +71,38 @@ enum VirtualDisplayRegistration {
         return nil
     }
 
-    private static var owned: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: defaultsKey) }
+    private var owned: [String: String] {
+        get { defaults.dictionary(forKey: defaultsKey) as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: defaultsKey) }
     }
 
-    static func remember(id: CGDirectDisplayID, serial: UInt32) -> String? {
+    func remember(id: CGDirectDisplayID, serial: UInt32) -> String? {
         guard id != 0, CGDisplayVendorNumber(id) == 0x4157, CGDisplayModelNumber(id) == 1,
-              CGDisplaySerialNumber(id) == serial, let uuid = uuid(of: id) else { return nil }
+              CGDisplaySerialNumber(id) == serial, let uuid = Self.uuid(of: id) else { return nil }
         if owned[uuid] != String(serial) { owned[uuid] = String(serial) }
         return uuid
     }
 
-    static func releaseUnused(_ serial: UInt32) { reserved.remove(serial) }
+    func releaseUnused(_ serial: UInt32) { reserved.remove(serial) }
 
-    static func retire(serial: UInt32, uuid: String?) {
+    func retire(serial: UInt32, uuid: String?) {
         guard let uuid else {
-            logger.error("Could not identify the retired virtual display registration")
+            Self.logger.error("Could not identify the retired virtual display registration")
             releaseUnused(serial)
             return
         }
         pending[serial] = uuid
         guard worker == nil else { return }
-        worker = Task {
+        worker = Task { [self] in
             while !pending.isEmpty {
                 // A companion session retires its replacement and privacy displays together.
                 try? await Task.sleep(for: .milliseconds(250))
                 let batch = pending
                 pending.removeAll()
-                let removed = await Task.detached(priority: .utility) { await clean(Array(batch.values)) }.value
+                let removed = await Task.detached(priority: .utility) { [cleanup] in await cleanup(Array(batch.values)) }.value
                 for (number, id) in batch {
                     if removed.contains(id), owned[id] == String(number) { owned.removeValue(forKey: id) }
-                    if !removed.contains(id) { logger.error("ColorSync cleanup deferred for serial \(number, privacy: .public)") }
+                    if !removed.contains(id) { Self.logger.error("ColorSync cleanup deferred for serial \(number, privacy: .public)") }
                     releaseUnused(number)
                 }
             }
@@ -100,7 +110,7 @@ enum VirtualDisplayRegistration {
         }
     }
 
-    static func retryAfterLaunch() {
+    func retryAfterLaunch() {
         for (uuid, value) in owned {
             guard let serial = UInt32(value), UUID(uuidString: uuid) != nil,
                   reserved.insert(serial).inserted else { continue }
@@ -108,7 +118,7 @@ enum VirtualDisplayRegistration {
         }
     }
 
-    static func drain() async {
+    func drain() async {
         await worker?.value
     }
 

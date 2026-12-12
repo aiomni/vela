@@ -47,6 +47,118 @@ final class UpdateTests: XCTestCase {
         XCTAssertThrowsError(try ReleaseUpdate.parse(release(prerelease: true), currentVersion: "0.0.3"))
     }
 
+    func testStableUpgradeRequiresAnExplicitPrereleaseForTheSameVersion() throws {
+        let rc = try XCTUnwrap(BundleRelease(version: "0.0.4", tag: "v0.0.4-rc.1", channel: "prerelease"))
+        let stable = try XCTUnwrap(BundleRelease(version: "0.0.4", tag: "v0.0.4", channel: "stable"))
+        let legacy = try XCTUnwrap(BundleRelease(version: "0.0.4"))
+        let older = try XCTUnwrap(BundleRelease(version: "0.0.3", tag: "v0.0.3", channel: "stable"))
+        let newer = try XCTUnwrap(BundleRelease(version: "0.0.5", tag: "v0.0.5-beta-2", channel: "prerelease"))
+        XCTAssertEqual(rc.displayVersion, "0.0.4-rc.1")
+        XCTAssertEqual(stable.displayVersion, "0.0.4")
+        for installed in [rc, stable, legacy, older, newer] {
+            let found = try ReleaseUpdate.parse(release(), current: installed)
+            XCTAssertEqual(found?.version, installed == rc || installed == older ? "0.0.4" : nil)
+            XCTAssertEqual(stable.upgrades(installed), found != nil)
+            XCTAssertFalse(rc.upgrades(installed))
+            XCTAssertFalse(newer.upgrades(installed))
+        }
+        XCTAssertFalse(legacy.upgrades(rc))
+        XCTAssertThrowsError(try ReleaseUpdate.parse(release(prerelease: true), current: rc))
+    }
+
+    func testBundleMetadataRequiresMatchingSignedTagChannelVersionAndBuild() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let main = directory.appendingPathComponent("Vela.app")
+        let viewer = UpdateInstaller.controllerURL(in: main)
+        let base = ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "42",
+                    "VelaReleaseTag": "v1.2.3-rc.1", "VelaReleaseChannel": "prerelease"]
+        func write(_ values: [String: Any], to app: URL) throws {
+            let url = app.appendingPathComponent("Contents/Info.plist")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0).write(to: url)
+        }
+        try write(base, to: main)
+        try write(base, to: viewer)
+        XCTAssertEqual(try BundleRelease.read(from: main).channel, .prerelease)
+        for (key, value) in [("VelaReleaseTag", "v1.2.3-rc.2"), ("VelaReleaseChannel", "stable"),
+                             ("CFBundleShortVersionString", "1.2.4"), ("CFBundleVersion", "43")] {
+            var altered = base
+            altered[key] = value
+            try write(altered, to: viewer)
+            XCTAssertThrowsError(try BundleRelease.read(from: main))
+        }
+        for key in ["VelaReleaseTag", "VelaReleaseChannel"] {
+            var altered: [String: Any] = base
+            altered[key] = nil
+            XCTAssertNil(BundleRelease(info: altered))
+            altered[key] = false
+            XCTAssertNil(BundleRelease(info: altered))
+        }
+        for tag in ["v1.2.3", "v1.2.3-rc.", "v1.2.3-rc..2", "v1.2.3-rc\n", "v1.2.3-rc/2", "v1.2.4-rc.1"] {
+            XCTAssertNil(BundleRelease(version: "1.2.3", tag: tag, channel: "prerelease"))
+        }
+        try write(["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "1"], to: viewer)
+        XCTAssertThrowsError(try BundleRelease.read(from: main))
+        try write(["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "2"], to: main)
+        XCTAssertNil(try BundleRelease.read(from: main).channel)
+    }
+
+    func testControllerShutdownIsRestrictedToTheSelectedInstallation() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = directory.appendingPathComponent("one/Vela.app")
+        let otherApp = directory.appendingPathComponent("two/Vela.app")
+        let local = UpdateInstaller.controllerURL(in: app)
+        let other = UpdateInstaller.controllerURL(in: otherApp)
+        for controller in [local, other] {
+            try FileManager.default.createDirectory(at: controller, withIntermediateDirectories: true)
+        }
+        XCTAssertTrue(UpdateInstaller.ownsController(local, in: app))
+        XCTAssertFalse(UpdateInstaller.ownsController(other, in: app))
+        XCTAssertFalse(UpdateInstaller.ownsController(nil, in: app))
+        try FileManager.default.removeItem(at: local)
+        try FileManager.default.createSymbolicLink(at: local, withDestinationURL: other)
+        XCTAssertFalse(UpdateInstaller.ownsController(local, in: app))
+    }
+
+    func testFailedHelperCleansOnlyItsPrivateDownloadAndRetainsUnrelatedCopies() throws {
+        let manager = FileManager.default
+        func makeCandidate(_ name: String) throws -> URL {
+            let root = manager.temporaryDirectory.appendingPathComponent(name)
+            try manager.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+            let candidate = root.appendingPathComponent("extracted/Vela.app")
+            try manager.createDirectory(at: candidate, withIntermediateDirectories: true)
+            return candidate
+        }
+        let candidate = try makeCandidate("Vela-update-\(UUID().uuidString)")
+        let unrelated = try makeCandidate("Vela-update-test-\(UUID().uuidString)")
+        UpdateInstaller.discardCandidate(unrelated)
+        XCTAssertTrue(manager.fileExists(atPath: unrelated.path))
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try child.run()
+        child.waitUntilExit()
+        let invalid = unrelated.deletingLastPathComponent().appendingPathComponent("unavailable.app")
+        XCTAssertThrowsError(try UpdateInstaller.install(candidate: candidate, destination: invalid, parentPID: child.processIdentifier))
+        XCTAssertFalse(manager.fileExists(atPath: candidate.deletingLastPathComponent().deletingLastPathComponent().path))
+        XCTAssertTrue(manager.fileExists(atPath: unrelated.path))
+    }
+
+    func testRollbackFailureRetainsTheOldAppOutsideTheDownload() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = directory.appendingPathComponent("Vela.app"), staged = directory.appendingPathComponent("Staged.app")
+        try Data("old".utf8).write(to: app)
+        try Data("new".utf8).write(to: staged)
+        XCTAssertThrowsError(try UpdateInstaller.replaceApplication(staged: staged, destination: app) { url in
+            try FileManager.default.removeItem(at: url)
+            throw UpdateError.processFailed
+        })
+        XCTAssertEqual(try Data(contentsOf: staged), Data("old".utf8))
+    }
+
     func testArchiveDigestDetectsTruncationAndTampering() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

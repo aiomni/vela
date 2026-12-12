@@ -32,7 +32,7 @@ public final class VirtualDisplay {
         guard let width = UInt32(exactly: configuration.width), let height = UInt32(exactly: configuration.height) else {
             throw RemoteError.message("The system did not provide the requested virtual display mode.")
         }
-        guard let serial = VirtualDisplayRegistration.reserve(role: role, physical: physicalSource) else {
+        guard let serial = VirtualDisplayRegistration.shared.reserve(role: role, physical: physicalSource) else {
             throw RemoteError.message("The virtual display identity is unavailable. Try again after the display transition.")
         }
         let created: APVirtualDisplayRef?
@@ -42,11 +42,11 @@ public final class VirtualDisplay {
             created = APVirtualDisplayCreate(width, height, configuration.hiDPI, serial)
         }
         guard let handle = created else {
-            VirtualDisplayRegistration.releaseUnused(serial)
+            VirtualDisplayRegistration.shared.releaseUnused(serial)
             throw RemoteError.message("The system could not create a virtual display. Existing displays remain connected.")
         }
         self.handle = handle; self.createdID = APVirtualDisplayGetID(handle); self.serialNumber = serial; self.configuration = configuration
-        registrationUUID = VirtualDisplayRegistration.remember(id: createdID, serial: serial)
+        registrationUUID = VirtualDisplayRegistration.shared.remember(id: createdID, serial: serial)
     }
 
     /// WindowServer may initially select a generated 1x mode even for a HiDPI
@@ -55,7 +55,7 @@ public final class VirtualDisplay {
         for _ in 0..<40 {
             guard handle != nil, mayConfigure() else { throw RemoteError.message("Virtual display creation canceled.") }
             let target = id
-            if registrationUUID == nil { registrationUUID = VirtualDisplayRegistration.remember(id: target, serial: serialNumber) }
+            if registrationUUID == nil { registrationUUID = VirtualDisplayRegistration.shared.remember(id: target, serial: serialNumber) }
             let serial = serialNumber
             let requestedMode = configuration
             if try await DisplayConfigurationQueue.perform({
@@ -110,14 +110,14 @@ public final class VirtualDisplay {
 
     public func close() {
         guard let handle else { return }
-        let uuid = registrationUUID ?? VirtualDisplayRegistration.remember(id: APVirtualDisplayGetID(handle), serial: serialNumber)
+        let uuid = registrationUUID ?? VirtualDisplayRegistration.shared.remember(id: APVirtualDisplayGetID(handle), serial: serialNumber)
         self.handle = nil
         APVirtualDisplayDestroy(handle)
-        VirtualDisplayRegistration.retire(serial: serialNumber, uuid: uuid)
+        VirtualDisplayRegistration.shared.retire(serial: serialNumber, uuid: uuid)
     }
 
     isolated deinit { close() }
 
-    public static func retryRegistrationCleanupAfterLaunch() { VirtualDisplayRegistration.retryAfterLaunch() }
-    public static func finishRegistrationCleanup() async { await VirtualDisplayRegistration.drain() }
+    public static func retryRegistrationCleanupAfterLaunch() { VirtualDisplayRegistration.shared.retryAfterLaunch() }
+    public static func finishRegistrationCleanup() async { await VirtualDisplayRegistration.shared.drain() }
 }

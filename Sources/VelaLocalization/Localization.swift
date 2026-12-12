@@ -18,12 +18,20 @@ public enum Localization {
 
     // Deliberately do not inherit the OS language: fresh installs always use English.
     public static var language: VelaLanguage {
-        VelaLanguage(rawValue: UserDefaults.standard.string(forKey: preferenceKey) ?? "") ?? .english
+        language(in: .standard)
+    }
+
+    static func language(in defaults: UserDefaults) -> VelaLanguage {
+        VelaLanguage(rawValue: defaults.string(forKey: preferenceKey) ?? "") ?? .english
     }
 
     public static func setLanguage(_ language: VelaLanguage) {
-        UserDefaults.standard.set(language.rawValue, forKey: preferenceKey)
+        setLanguage(language, in: .standard)
         NotificationCenter.default.post(name: didChange, object: nil)
+    }
+
+    static func setLanguage(_ language: VelaLanguage, in defaults: UserDefaults) {
+        defaults.set(language.rawValue, forKey: preferenceKey)
     }
 
     static let chinese: [String: String] = {
@@ -41,7 +49,9 @@ public enum Localization {
     }
 
     private static let placeholderRegex = try! NSRegularExpression(pattern: #"\{(\d+)\}"#)
-    private static let reverse = Dictionary(chinese.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+    // A shared translation cannot identify the original key. Bound controls retain that key.
+    private static let reverse = Dictionary(grouping: chinese, by: \.value)
+        .compactMapValues { $0.count == 1 ? $0[0].key : nil }
     private static let patterns: [Pattern] = chinese.flatMap { english, translation -> [Pattern] in
         [english, translation].compactMap { source in
             let matches = placeholderRegex.matches(in: source, range: NSRange(source.startIndex..., in: source))

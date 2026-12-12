@@ -42,12 +42,19 @@ public struct ReleaseUpdate: Sendable, Equatable {
     }
 
     public static func parse(_ data: Data, currentVersion: String) throws -> Self? {
+        let version = currentVersion.hasPrefix("v") ? String(currentVersion.dropFirst()) : currentVersion
+        guard let current = BundleRelease(version: version) else { throw UpdateError.invalidRelease }
+        return try parse(data, current: current)
+    }
+
+    static func parse(_ data: Data, current: BundleRelease) throws -> Self? {
         let release = try JSONDecoder().decode(Release.self, from: data)
-        guard !release.draft, !release.prerelease,
-              let latest = AppVersion(release.tag_name), let current = AppVersion(currentVersion),
-              release.tag_name.hasPrefix("v") else { throw UpdateError.invalidRelease }
-        guard latest > current else { return nil }
         let version = String(release.tag_name.dropFirst())
+        guard !release.draft, !release.prerelease,
+              let latest = BundleRelease(version: version, tag: release.tag_name, channel: "stable") else {
+            throw UpdateError.invalidRelease
+        }
+        guard latest.upgrades(current) else { return nil }
         #if arch(arm64)
         let architecture = "arm64"
         #else
@@ -111,7 +118,8 @@ public actor ReleaseUpdateService {
         session = URLSession(configuration: configuration, delegate: UpdateNetworkPolicy(), delegateQueue: nil)
     }
 
-    public func check(currentVersion: String) async throws -> ReleaseUpdate? {
+    public func check(installedApp: URL) async throws -> ReleaseUpdate? {
+        let current = try BundleRelease.read(from: installedApp)
         var request = URLRequest(url: URL(string: "https://api.github.com/repos/aiomni/vela/releases/latest")!)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
@@ -122,12 +130,13 @@ public actor ReleaseUpdateService {
         }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               data.count <= 2 * 1024 * 1024 else { throw UpdateError.invalidRelease }
-        return try ReleaseUpdate.parse(data, currentVersion: currentVersion)
+        return try ReleaseUpdate.parse(data, current: current)
     }
 
     public func prepare(_ update: ReleaseUpdate, installedApp: URL) async throws -> URL {
         try UpdateInstaller.validateLocation(installedApp)
         let identity = try UpdateSigningIdentity.read(from: installedApp)
+        let current = try BundleRelease.read(from: installedApp)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Vela-update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -146,7 +155,8 @@ public actor ReleaseUpdateService {
             try FileManager.default.createDirectory(at: extracted, withIntermediateDirectories: false)
             _ = try UpdateInstaller.run("/usr/bin/tar", ["-xf", archive.path, "-C", extracted.path, "--no-same-owner", "Vela.app"])
             let candidate = extracted.appendingPathComponent("Vela.app", isDirectory: true)
-            try UpdateInstaller.validateBundle(candidate, version: update.version, identity: identity)
+            let incoming = try UpdateInstaller.validateBundle(candidate, version: update.version, identity: identity)
+            guard incoming.upgrades(current) else { throw UpdateError.invalidBundle }
             return candidate
         } catch {
             try? FileManager.default.removeItem(at: directory)

@@ -72,7 +72,7 @@ export class HostRoom extends DurableObject {
       const viewer = request.headers.get("X-Vela-Viewer");
       if (!hex.test(viewer ?? "")) return fail("Invalid viewer grant.", 400);
       if (!uuid.test(epoch ?? "")) return fail("Invalid epoch.", 400);
-      if (socket) { this.finishPending(); socket.close(1000, "Reconnected"); }
+      if (socket) { this.finishPending(socket); socket.close(1000, "Reconnected"); }
       const pair = new WebSocketPair();
       if (viewer !== registration.viewer) this.ctx.storage.sql.exec("UPDATE registration SET viewer=? WHERE id=1", viewer);
       this.ctx.acceptWebSocket(pair[1], ["host"]);
@@ -112,16 +112,21 @@ export class HostRoom extends DurableObject {
     return sql.exec("SELECT host, viewer FROM registration WHERE id=1").toArray()[0];
   }
   finishPending(socket) {
-    for (const call of this.pending.values()) if (!socket || call.socket === socket) call.finish(fail("Host offline.", 503));
+    for (const call of this.pending.values()) if (call.socket === socket) call.finish(fail("Host offline.", 503));
   }
   webSocketMessage(socket, message) {
-    if (typeof message !== "string" || message.length > 2000000) { socket.close(1009, "Invalid response"); return; }
+    if (typeof message !== "string" || message.length > 2000000) { this.finishPending(socket); socket.close(1009, "Invalid response"); return; }
     try {
       const reply = JSON.parse(message);
       const call = this.pending.get(reply.id);
       if (call?.socket === socket) call.finish(json(reply));
-    } catch { socket.close(1003, "Invalid response"); }
+    } catch { this.finishPending(socket); socket.close(1003, "Invalid response"); }
   }
-  webSocketClose(socket) { this.finishPending(socket); }
+  webSocketClose(socket, code) {
+    this.finishPending(socket);
+    // Hibernating sockets require an explicit reply to a received close frame.
+    // Never echo reserved codes or client-provided text.
+    if (socket.readyState === WebSocket.CLOSING && code !== 1006) socket.close(1000);
+  }
   webSocketError(socket) { this.finishPending(socket); }
 }

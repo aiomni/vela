@@ -18,6 +18,7 @@ public struct BlackoutDisplay: Codable, Sendable {
     let modeID: Int32
     let mirror: UInt32
     let rotation: Double?
+    let builtIn: Bool?
 
     init(_ id: UInt32) throws {
         guard let mode = CGDisplayCopyDisplayMode(id) else { throw RemoteError.message("Unable to save the display mode.") }
@@ -27,10 +28,23 @@ public struct BlackoutDisplay: Codable, Sendable {
         width = mode.width; height = mode.height; pixelWidth = mode.pixelWidth; pixelHeight = mode.pixelHeight
         modeID = mode.ioDisplayModeID; mirror = CGDisplayMirrorsDisplay(id)
         rotation = CGDisplayRotation(id)
+        builtIn = CGDisplayIsBuiltin(id) == 1
+    }
+
+    func sameHardware(as other: BlackoutDisplay) -> Bool {
+        vendor == other.vendor && model == other.model && serial == other.serial &&
+            (builtIn == nil || builtIn == other.builtIn)
+    }
+
+    func candidates(in ids: [UInt32]) -> [UInt32] {
+        ids.filter {
+            CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == model &&
+                CGDisplaySerialNumber($0) == serial && (builtIn == nil || builtIn == (CGDisplayIsBuiltin($0) == 1))
+        }
     }
 
     func resolve(in ids: [UInt32]) -> UInt32? {
-        let matches = ids.filter { CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == model && CGDisplaySerialNumber($0) == serial }
+        let matches = candidates(in: ids)
         if matches.contains(id) { return id }
         return matches.count == 1 ? matches[0] : nil
     }
@@ -229,8 +243,8 @@ public struct BlackoutLayout: Codable, Sendable {
 
     static func allDisplays() -> [UInt32] {
         var ids = [UInt32](repeating: 0, count: 64); var count: UInt32 = 0
-        guard APGetAllDisplayList(64, &ids, &count) == .success else { return [] }
-        return Array(ids.prefix(Int(min(count, 64))))
+        guard APGetAllDisplayList(64, &ids, &count) == .success, count < 64 else { return [] }
+        return Array(ids.prefix(Int(count)))
     }
 
     public func disablePhysicalDisplays() throws {
@@ -461,100 +475,98 @@ public struct BlackoutLayout: Codable, Sendable {
         }
         try Task.checkCancellation()
         for attempt in 0..<attempts {
-            if restore(protected: protected, directory: directory, allowVisibleLayout: allowVisibleLayout) { return true }
+            let plan = try await DisplayConfigurationQueue.perform {
+                restore(protected: protected, directory: directory, allowVisibleLayout: allowVisibleLayout)
+            }
+            if let plan {
+                var verification = DisplayRestorePlan.Readback()
+                for sample in 0..<12 {
+                    if sample > 0 { try await Task.sleep(for: .milliseconds(75)) }
+                    let matches = try await DisplayConfigurationQueue.perform { restored(plan) }
+                    if verification.observe(matches) {
+                        if !plan.detached.isEmpty {
+                            Self.logger.info("Restored available layout with \(plan.detached.count) saved displays detached")
+                        }
+                        return true
+                    }
+                }
+                Self.logger.error("Restored display modes and arrangement did not stabilize")
+            }
             if attempt + 1 < attempts { try await Task.sleep(for: .milliseconds(300)) }
         }
         return false
     }
 
+    private func restorePlan() -> DisplayRestorePlan? {
+        let all = Self.allDisplays()
+        guard !all.isEmpty else { return nil }
+        return DisplayRestorePlan(displays: displays, mainID: mainID, disabled: disabledIDs) { $0.candidates(in: all) }
+    }
+
+    private func restored(_ plan: DisplayRestorePlan) -> Bool {
+        guard let online = Self.onlineDisplays(), restorePlan()?.mapping == plan.mapping,
+              replacementDisplays?.contains(where: { $0.resolve(in: online) != nil }) != true else { return false }
+        return plan.matches(mainID: CGMainDisplayID(), online: Set(online),
+                            active: { CGDisplayIsActive($0) == 1 }, snapshot: { try? BlackoutDisplay($0) })
+    }
+
     /// Enable saved hardware first, then restore its layout. The virtual screen
     /// may already be gone after a parent crash; that must not prevent recovery.
-    @MainActor
-    private func restore(protected: Bool, directory: URL, allowVisibleLayout: Bool) -> Bool {
-        let all = Self.allDisplays()
-        let disabled = disabledIDs
-        let physical = displays.filter { disabled.contains($0.id) }
-        let resolved = displays.compactMap { saved -> (BlackoutDisplay, UInt32)? in
-            saved.resolve(in: all).map { (saved, $0) }
+    private func restore(protected: Bool, directory: URL, allowVisibleLayout: Bool) -> DisplayRestorePlan? {
+        guard let plan = restorePlan(), let online = Self.onlineDisplays() else {
+            Self.logger.error("Unable to resolve saved display identities for recovery")
+            return nil
         }
-        let attached = resolved.filter { disabled.contains($0.0.id) }
-        guard !attached.isEmpty else { return false }
-        let offline = attached.filter { CGDisplayIsOnline($0.1) == 0 }
+        let disabled = disabledIDs
+        let attached = plan.targets.filter { disabled.contains($0.saved.id) }
+        let offline = attached.filter { !online.contains($0.id) }
         let session = DesktopSessionSnapshot.current()
         let locked = Self.companionLockAllowsRestore(session)
         let visibleLayoutOnly = allowVisibleLayout || outputsRestored(in: directory)
         guard !protected || Self.companionRecoveryAllowsRestore(session, hasOfflineOutputs: !offline.isEmpty,
-                                                               visibleLayoutOnly: visibleLayoutOnly) else { return false }
+                                                               visibleLayoutOnly: visibleLayoutOnly) else { return nil }
         var enabled = true
         if !offline.isEmpty {
             // Commit output enablement before attempting modes or arrangement.
             var transaction: CGDisplayConfigRef?
-            guard CGBeginDisplayConfiguration(&transaction) == .success, let transaction else { return false }
-            for (_, id) in offline {
+            let start = CGBeginDisplayConfiguration(&transaction)
+            guard start == .success, let transaction else {
+                Self.logger.error("Begin physical output enablement failed, code \(start.rawValue)")
+                return nil
+            }
+            for target in offline {
+                let id = target.id
                 let result = APConfigureDisplayEnabled(transaction, id, true)
                 if result != .success {
-                    Self.logger.error("Could not stage physical display enablement: \(result.rawValue)")
+                    Self.logger.error("Could not stage physical display \(id) enablement: \(result.rawValue)")
                     enabled = false
                 }
             }
             guard !protected || Self.companionLockAllowsRestore(DesktopSessionSnapshot.current()) else {
                 CGCancelDisplayConfiguration(transaction)
-                return false
+                return nil
             }
             let result = CGCompleteDisplayConfiguration(transaction, .forSession)
             guard result == .success else {
                 Self.logger.error("Could not commit physical display enablement: \(result.rawValue)")
-                return false
+                return nil
             }
         }
         // Keep the companion's virtual fallback until a physical output can show the lock screen.
-        let mirrors = authenticationMirrors
-        let physicalOutputIsActive = attached.contains { saved, id in
-            CGDisplayIsActive(id) != 0 || mirrors[saved.id].map {
-                CGDisplayIsOnline(id) != 0 && CGDisplayMirrorsDisplay(id) == $0 && CGDisplayIsActive($0) != 0
-            } == true
+        guard enabled, let current = Self.onlineDisplays(), restorePlan()?.mapping == plan.mapping,
+              attached.allSatisfy({ current.contains($0.id) }) else { return nil }
+        let physicalOutputIsActive = attached.contains { target in
+            let mirror = CGDisplayMirrorsDisplay(target.id)
+            return CGDisplayIsActive(target.id) == 1 ||
+                (mirror != 0 && current.contains(mirror) && CGDisplayIsActive(mirror) == 1)
         }
-        if replacements != nil && !physicalOutputIsActive { return false }
+        guard physicalOutputIsActive else { return nil }
         if protected && locked && !outputsRestored(in: directory) {
             try? Data().write(to: directory.appendingPathComponent("physical-outputs-restored"), options: .atomic)
         }
-        guard enabled, attached.allSatisfy({ CGDisplayIsOnline($0.1) != 0 }) else { return false }
-        var layout: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&layout) == .success, let layout else { return false }
-        if let replacementDisplays, let online = Self.onlineDisplays() {
-            for id in replacementDisplays.compactMap({ $0.resolve(in: online) }) {
-                guard APConfigureDisplayEnabled(layout, id, false) == .success else {
-                    CGCancelDisplayConfiguration(layout)
-                    return false
-                }
-            }
-        }
-        for (saved, id) in resolved {
-            let modes = CGDisplayCopyAllDisplayModes(id, [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary) as? [CGDisplayMode] ?? []
-            if let mode = modes.first(where: { $0.ioDisplayModeID == saved.modeID && $0.pixelWidth == saved.pixelWidth && $0.pixelHeight == saved.pixelHeight }) ?? modes.first(where: { $0.width == saved.width && $0.height == saved.height && $0.pixelWidth == saved.pixelWidth && $0.pixelHeight == saved.pixelHeight }) {
-                _ = CGConfigureDisplayWithDisplayMode(layout, id, mode, nil)
-            }
-            if replacements == nil {
-                _ = CGConfigureDisplayOrigin(layout, id, saved.x, saved.y)
-                let mirror = resolved.first(where: { $0.0.id == saved.mirror })?.1 ?? kCGNullDirectDisplay
-                _ = CGConfigureDisplayMirrorOfDisplay(layout, id, mirror)
-            }
-        }
-        if replacements != nil, !configureArrangement(layout, ids: resolved) {
-            CGCancelDisplayConfiguration(layout)
-            return false
-        }
-        let result = CGCompleteDisplayConfiguration(layout, .forSession)
-        guard result == .success else {
-            Self.logger.error("Could not commit restored display layout: \(result.rawValue)")
-            return false
-        }
-        if let originalMain = resolved.first(where: { $0.0.id == mainID })?.1, CGMainDisplayID() != originalMain { return false }
-        let currentDisplays = Self.allDisplays()
-        return physical.allSatisfy { saved in
-            guard let id = saved.resolve(in: currentDisplays) else { return true }
-            return CGDisplayIsOnline(id) == 1
-        }
+        let retiring = replacementDisplays?.compactMap { $0.resolve(in: current) } ?? []
+        guard Set(retiring).isDisjoint(with: plan.mapping.values) else { return nil }
+        return plan.apply(retiring: retiring)
     }
 }
 
@@ -638,6 +650,8 @@ public enum PhysicalDisplayWatchdog {
 
     public static func run(directory: URL) async -> Int32 {
         let file = directory.appendingPathComponent("layout.json")
+        guard let ownership = try? await DisplayRecoveryLock.acquire(file, timeout: .zero) else { return 2 }
+        defer { close(ownership) }
         guard let data = try? Data(contentsOf: file), data.count < 65536,
               let layout = try? JSONDecoder().decode(BlackoutLayout.self, from: data),
               layout.owner == getppid() else { return 2 }
@@ -647,7 +661,8 @@ public enum PhysicalDisplayWatchdog {
         guard input.start() else { return 3 }
         defer { input.stop() }
         try? Data("ready".utf8).write(to: directory.appendingPathComponent("ready"), options: .atomic)
-        let began = ProcessInfo.processInfo.systemUptime
+        let leaseURL = directory.appendingPathComponent("lease")
+        var lease = DisplayLeaseMonitor(now: ProcessInfo.processInfo.systemUptime)
         var activeSince: TimeInterval?
         var committedSince: TimeInterval?
         var keyboardBlackout: UnsafeMutableRawPointer?
@@ -688,8 +703,7 @@ public enum PhysicalDisplayWatchdog {
                 reason = "requested"; showDesktop = request == "show-desktop"; break
             }
             if kill(layout.owner, 0) != 0 { break }
-            let lease = try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent("lease").path)[.modificationDate] as? Date
-            if now - began > 8 && (lease == nil || Date().timeIntervalSince(lease!) > 8) { reason = "heartbeat-expired"; break }
+            if lease.expired(token: try? Data(contentsOf: leaseURL), now: now) { reason = "heartbeat-expired"; break }
             if active && CGDisplayIsOnline(layout.virtualID) != 1 { reason = "virtual-display-lost"; break }
             if authenticationRequested, FileManager.default.fileExists(atPath: directory.appendingPathComponent("authentication-idle").path) {
                 do {
@@ -744,7 +758,8 @@ public enum PhysicalDisplayWatchdog {
             try? Data().write(to: directory.appendingPathComponent("recovering"), options: .atomic)
             restored = (try? await layout.recover(in: directory, showDesktop: showDesktop, attempts: 10)) ?? false
         }
-        let result = ["reason": reason, "restored": restored ? "true" : "false"]
+        let result = ["reason": reason, "restored": restored ? "true" : "false",
+                      "maximumLeaseIntervalMs": String(Int(lease.maximumInterval * 1000))]
         if let data = try? JSONEncoder().encode(result) { try? data.write(to: directory.appendingPathComponent("result.json"), options: .atomic) }
         return restored ? 0 : 4
     }
@@ -757,7 +772,20 @@ public final class PhysicalDisplayBlackout {
     private var layout: BlackoutLayout?
     private var restoring = false
     private var committingBlackout = false
-    public private(set) var isActive = false
+    private var renewal: Task<Void, Never>?
+    public private(set) var isActive = false {
+        didSet {
+            guard oldValue != isActive else { return }
+            renewal?.cancel()
+            renewal = nil
+            if isActive, let child = process {
+                renewal = DisplayLease.start(url: directory.appendingPathComponent("lease")) { [weak self, weak child] in
+                    guard let self, let child else { return false }
+                    return self.isActive && self.process === child && child.isRunning && !self.restoring
+                }
+            }
+        }
+    }
     public var isIsolated: Bool {
         let validTopology = if isPresentingAuthentication { layout?.privacyDisplaysOnline == true } else { layout?.onlyVirtualOnline == true }
         return isActive && !restoring && process?.isRunning == true && validTopology &&
@@ -821,6 +849,8 @@ public final class PhysicalDisplayBlackout {
     public func recoverPreviousSession(allowLock: Bool = true) async throws {
         let path = directory.appendingPathComponent("layout.json")
         guard FileManager.default.fileExists(atPath: path.path) else { return }
+        let ownership = try await DisplayRecoveryLock.acquire(path)
+        defer { close(ownership) }
         let data = try Data(contentsOf: path)
         guard data.count < 65536 else { throw RemoteError.message("Invalid display recovery record.") }
         let saved = try JSONDecoder().decode(BlackoutLayout.self, from: data)
@@ -828,8 +858,8 @@ public final class PhysicalDisplayBlackout {
             try FileManager.default.removeItem(at: directory)
             return
         }
-        // A previous watchdog can still be finishing an autonomous recovery
-        // after the parent released its host lock. Let it finish before reuse.
+        // Older watchdogs did not lock the recovery record. Allow time for
+        // those processes to publish their final result before reuse.
         let resultURL = directory.appendingPathComponent("result.json")
         for _ in 0..<40 {
             if let data = try? Data(contentsOf: resultURL),
@@ -960,7 +990,6 @@ public final class PhysicalDisplayBlackout {
     /// available so the remote user can continue or explicitly select another.
     public func heartbeat() async -> String? {
         guard isActive else { return nil }
-        try? Data().write(to: directory.appendingPathComponent("lease"), options: .atomic)
         guard !restoring else { return nil }
         if let data = try? Data(contentsOf: directory.appendingPathComponent("result.json")),
            let result = try? JSONDecoder().decode([String: String].self, from: data) {

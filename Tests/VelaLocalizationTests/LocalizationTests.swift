@@ -1,19 +1,46 @@
+import AppKit
 import XCTest
 @testable import VelaLocalization
 import RemoteCore
 
 final class LocalizationTests: XCTestCase {
-    func testEnglishIsDefaultAndSelectionPersists() {
-        let defaults = UserDefaults.standard
-        let old = defaults.object(forKey: Localization.preferenceKey)
-        defer { defaults.set(old, forKey: Localization.preferenceKey) }
-        defaults.removeObject(forKey: Localization.preferenceKey)
-        XCTAssertEqual(Localization.language, .english)
-        Localization.setLanguage(.simplifiedChinese)
+    func testEnglishIsDefaultAndSelectionPersists() throws {
+        let domain = "VelaTests.Language." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            XCTAssertTrue(defaults.persistentDomain(forName: domain)?.isEmpty ?? true)
+        }
+        XCTAssertEqual(Localization.language(in: defaults), .english)
+        Localization.setLanguage(.simplifiedChinese, in: defaults)
         XCTAssertEqual(defaults.string(forKey: Localization.preferenceKey), "zh-Hans")
-        XCTAssertEqual(Localization.language, .simplifiedChinese)
+        XCTAssertEqual(Localization.language(in: defaults), .simplifiedChinese)
         defaults.set("unsupported", forKey: Localization.preferenceKey)
-        XCTAssertEqual(Localization.language, .english)
+        XCTAssertEqual(Localization.language(in: defaults), .english)
+    }
+
+    @MainActor
+    func testBoundLabelsKeepOriginalKeysAndArgumentsWhenTranslationsCollide() throws {
+        let singular = LocalizationUI.label("Color")
+        let plural = LocalizationUI.label("Colors")
+        let account = LocalizationUI.label("Verifying local account {0}…", "Connect {0}")
+        let draft = NSTextField(string: "Connect")
+        let shared = try XCTUnwrap(Localization.chinese["Color"])
+        XCTAssertEqual(Localization.text(shared, language: .english), shared)
+        for _ in 0..<3 {
+            for language in [VelaLanguage.simplifiedChinese, .english] {
+                for field in [singular, plural, account, draft] {
+                    LocalizationUI.refreshLabel(field, language: language)
+                }
+                XCTAssertEqual(singular.stringValue, language == .english ? "Color" : shared)
+                XCTAssertEqual(plural.stringValue, language == .english ? "Colors" : shared)
+                XCTAssertTrue(account.stringValue.contains("Connect {0}"))
+                XCTAssertEqual(draft.stringValue, "Connect")
+            }
+        }
+        account.stringValue = "Disconnected"
+        LocalizationUI.refreshLabel(account, language: .simplifiedChinese)
+        XCTAssertEqual(account.stringValue, Localization.chinese["Disconnected"])
     }
 
     func testCatalogHasMatchingPlaceholdersAndEnglishKeys() throws {

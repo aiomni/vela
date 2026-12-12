@@ -1,3 +1,4 @@
+import AppUpdateCore
 import VelaLocalization
 import AppKit
 import Carbon
@@ -125,7 +126,8 @@ private func verifyClosedLidShortcut() async throws {
     }
     defaults.set(false, forKey: "velaAutomaticallyCheckUpdates")
     let lid = TestLidSession()
-    let delegate = AppDelegate(defaults: defaults, remoteSettings: RemoteSettingsController(files: files), lidClient: lid)
+    let delegate = AppDelegate(defaults: defaults, remoteSettings: RemoteSettingsController(files: files),
+                               lidClient: lid, readWatchSafety: { (nil, .nominal) })
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     defer { delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
     try delegate.hotKey.setShortcut(Shortcut(keyCode: UInt32(kVK_F17),
@@ -759,19 +761,21 @@ func verifyVela() throws {
     let remoteTestDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("Vela-self-test-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: remoteTestDirectory) }
     let isolatedRemoteSettings = RemoteSettingsController(files: RemoteFiles(directory: remoteTestDirectory))
-    let delegate = AppDelegate(defaults: defaults, remoteSettings: isolatedRemoteSettings)
+    let delegate = AppDelegate(defaults: defaults, remoteSettings: isolatedRemoteSettings,
+                               readWatchSafety: { (nil, .nominal) })
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     defer { delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
     delegate.status.menu?.update()
     precondition(delegate.blackoutItem.target === delegate && delegate.blackoutItem.action != nil &&
                  !delegate.blackoutItem.isEnabled)
-    let languagePreference = UserDefaults.standard.object(forKey: Localization.preferenceKey)
+    let previewLanguage = PreviewLanguage()
     delegate.settings.show()
     delegate.settings.durationField.stringValue = "123"
     delegate.settings.idleField.stringValue = "17"
     delegate.watchSettings.agents.stringValue = "unsaved-agent"
     for language in VelaLanguage.allCases {
-        Localization.setLanguage(language)
+        previewLanguage.select(language)
+        precondition(Localization.language == language)
         precondition(delegate.settings.window.title == L("Vela Settings"))
         precondition(delegate.toggleItem.title == L("Turn on keep-awake"))
         verifyDurationMenuLabels(delegate.status.menu!.items[1])
@@ -787,8 +791,7 @@ func verifyVela() throws {
         delegate.settings.window.contentView?.layoutSubtreeIfNeeded()
 
     }
-    UserDefaults.standard.set(languagePreference, forKey: Localization.preferenceKey)
-    NotificationCenter.default.post(name: Localization.didChange, object: nil)
+    previewLanguage.restore()
     delegate.settings.refresh()
     delegate.settings.window.orderOut(nil)
     print("PASS: native language switching preserves keep-awake state and updates settings, menus, and placeholders")
@@ -1210,15 +1213,15 @@ func verifyVela() throws {
     precondition(settings.navigationController.splitViewItems.first?.behavior == .sidebar)
     precondition(settings.navigationController.pages.count == 6 && settings.window.styleMask.contains(.resizable))
     precondition(settings.navigationController.pages.values.allSatisfy { $0.scroll.documentView?.isFlipped == true })
-    let runningVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-    let settingsLanguage = Localization.language
+    let runningVersion = BundleRelease(info: Bundle.main.infoDictionary ?? [:])?.displayVersion ?? "0.0.0"
     for language in VelaLanguage.allCases {
-        Localization.setLanguage(language)
+        previewLanguage.select(language)
+        precondition(Localization.language == language)
         settings.refreshLocalizedState()
         precondition(settings.currentVersionLabel.stringValue == runningVersion &&
                      settings.currentVersionLabel.accessibilityLabel() == L("Current version"))
     }
-    Localization.setLanguage(settingsLanguage)
+    previewLanguage.restore()
     precondition(settings.watchModeButton.itemTitles.count == 3)
     precondition(settings.watchModeButton.window === settings.window)
     let recovery = settings.blackoutRecoveryButton
@@ -1283,7 +1286,8 @@ func verifyVela() throws {
     let appearances: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
     let windowSizes = [NSSize(width: 740, height: 540), NSSize(width: 800, height: 620), NSSize(width: 1180, height: 720)]
     for language in VelaLanguage.allCases {
-        Localization.setLanguage(language)
+        previewLanguage.select(language)
+        precondition(Localization.language == language)
         settings.refreshLocalizedState()
         for appearanceName in appearances {
             settings.window.appearance = NSAppearance(named: appearanceName)
@@ -1310,7 +1314,7 @@ func verifyVela() throws {
             }
         }
     }
-    Localization.setLanguage(settingsLanguage)
+    previewLanguage.restore()
     settings.refreshLocalizedState()
     settings.window.appearance = nil
     settings.window.setContentSize(NSSize(width: 860, height: 650))

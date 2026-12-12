@@ -134,3 +134,36 @@ test('H264 level negotiation is selective and idempotent at each boundary', () =
     }
   }
 });
+
+test('wire budget includes escaping and leaves non-ASCII text intact',()=>{
+ for(const value of ['a'.repeat(8192),'\u754c'.repeat(2730),'e\u0301'.repeat(2730)])assert.equal(core.textSender()(value,()=>true,0),'sent');
+ for(const value of ['a'.repeat(8193),'\u754c'.repeat(2731),'"'.repeat(8192),'\\'.repeat(8192),'\u0001'.repeat(3000)])assert.equal(core.textSender()(value,()=>true,0),'tooLong');
+});
+test('a rolling second counts enqueued UTF-8 bytes and never resends text',()=>{
+  const submit=core.textSender(),counts=[];
+  const send=input=>{counts.push(input.text.length);return true;};
+  assert.equal(submit('a'.repeat(8189),()=>false,0),'rejected');
+  assert.equal(submit('a'.repeat(8189),send,0),'sent');
+  assert.equal(submit('\u754c',send,500),'sent');
+  assert.equal(submit('a',send,999),'rateLimited');
+  assert.equal(submit('a',send,1000),'sent');
+  assert.equal(submit('a'.repeat(8189),send,1250),'rateLimited');
+  assert.equal(submit('a'.repeat(8189),send,1500),'sent');
+  assert.deepEqual(counts,[8189,1,1,8189]);
+});
+test('only transient signaling failures can retry',()=>{
+ for(const status of [408,429,500,503,599])assert.ok(core.transientFailure({status}));
+ for(const status of [200,400,401,403,404,409])assert.ok(!core.transientFailure({status}));
+ assert.ok(core.transientFailure({name:'TimeoutError'}));
+ assert.ok(core.transientFailure({network:true}));
+ assert.ok(!core.transientFailure(new Error('Invalid response')));
+});
+test('control channel closure, backpressure and thrown sends never report success',()=>{
+ const input={type:'release'},sent=[];
+ const channel={readyState:'open',bufferedAmount:65535,send:data=>sent.push(JSON.parse(data))};
+ assert.ok(core.enqueueInput(channel,input));
+ assert.ok(!core.enqueueInput({...channel,bufferedAmount:65536},input));
+ assert.ok(!core.enqueueInput({...channel,readyState:'closing'},input));
+ assert.ok(!core.enqueueInput({...channel,send(){throw Error('Closed');}},input));
+ assert.deepEqual(sent,[input]);
+});

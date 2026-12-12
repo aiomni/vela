@@ -56,3 +56,17 @@ test('the HTML fallback is English and language selection is available before an
  assert.doesNotMatch(html,/<select[^>]*data-language/);
  assert.ok(html.indexOf('/i18n.js')<html.indexOf('/app.js'));
 });
+
+test('the original DOM key survives duplicate translations and controller updates', async()=>{
+ const {api}=client();
+ const nodes=['Color','Colors'].map(nodeValue=>({nodeValue}));
+ const scope={createTreeWalker(){const it=nodes.values();return {nextNode:()=>it.next().value};},querySelectorAll:()=>[]};
+ // The fixture supplies only the translatable text nodes.
+ for(const language of ['zh-Hans','en','zh-Hans','en']){
+  await api.setLanguage(language);api.apply(scope);
+  assert.deepEqual(nodes.map(n=>n.nodeValue),language==='en'?['Color','Colors']:[catalog.Color,catalog.Colors]);
+ }
+ nodes[0].nodeValue='Connect';
+ await api.setLanguage('zh-Hans');api.apply(scope);
+ assert.equal(nodes[0].nodeValue,catalog.Connect);
+});

@@ -2,6 +2,7 @@ import importlib.util
 import itertools
 import json
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -30,6 +31,20 @@ class ReleaseMetadataTests(unittest.TestCase):
                 with self.subTest(components=invalid), self.assertRaises(ValueError):
                     release.metadata("v" + ".".join(invalid), "1", True)
 
+    def test_bundle_channel_matches_tag_and_short_version(self):
+        self.assertEqual(release.bundle_channel("v1.2.3", "1.2.3"), "stable")
+        self.assertEqual(release.bundle_channel("v1.2.3-rc.12", "1.2.3"), "prerelease")
+        for tag in ["v1.2.4", "v1.2.4-rc.1", "v1.2.3-rc..2", "v1.2.3\n", "1.2.3", ""]:
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                release.bundle_channel(tag, "1.2.3")
+
+    def test_default_bundle_versions_match_without_release_overrides(self):
+        resources = Path(__file__).resolve().parents[2] / "Resources"
+        main, controller = [plistlib.loads((resources / name).read_bytes())
+                            for name in ["VelaInfo.plist", "VelaConnectInfo.plist"]]
+        for field in ["CFBundleShortVersionString", "CFBundleVersion"]:
+            self.assertEqual(main[field], controller[field])
+
     def test_partial_signing_configuration_fails_before_packaging(self):
         script = Path(__file__).resolve().parents[2] / "scripts/package-ci.sh"
         keys = ["MACOS_CERTIFICATE_P12_BASE64", "MACOS_CERTIFICATE_PASSWORD", "MACOS_SIGNING_IDENTITY"]
@@ -51,6 +66,26 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertTrue(triggers["workflow_dispatch"]["inputs"]["tag"]["required"])
         self.assertEqual(data["permissions"], {"contents": "read"})
         self.assertEqual(data["jobs"]["publish"]["permissions"], {"contents": "write"})
+        packaging = next(step for step in data["jobs"]["build"]["steps"] if step.get("name") == "Package application")
+        self.assertEqual(packaging["env"]["VELA_RELEASE_TAG"], "${{ steps.metadata.outputs.tag }}")
+
+    def test_pull_request_validation_is_read_only_and_uses_pinned_actions(self):
+        path = Path(__file__).resolve().parents[2] / ".github/workflows/validate.yml"
+        data = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e",
+            "puts JSON.generate(YAML.load_file(ARGV[0]))", str(path)], text=True))
+        self.assertEqual(data.get("on", data.get("true")), "pull_request")
+        self.assertEqual(data["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets.", path.read_text())
+        for job in data["jobs"].values():
+            self.assertNotIn("permissions", job)
+            for step in job["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+        commands = "\n".join(step.get("run", "") for job in data["jobs"].values() for step in job["steps"])
+        self.assertIn("swift test", commands)
+        self.assertIn("node --test Tests/WebClient", commands)
+        self.assertIn("python3 -m unittest", commands)
+        self.assertIn("npm run deploy -- --dry-run", commands)
 
     def test_tag_must_point_at_the_checkout(self):
         script = Path(__file__).resolve().parents[2] / "scripts/release-metadata.py"

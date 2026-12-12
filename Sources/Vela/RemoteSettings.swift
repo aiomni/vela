@@ -97,17 +97,17 @@ final class RemoteSettingsController: NSObject {
         pairButton.target = self; pairButton.action = #selector(allowPairing)
         relayButton.target = self; relayButton.action = #selector(checkRelay)
         SettingsStyle.addSections([
-            SettingsStyle.heading(L("Connection")),
+            SettingsStyle.heading("Connection"),
             SettingsStyle.group([SettingsStyle.row(L("Remote control"), enabledButton),
                                  SettingsStyle.block([statusLabel, addressPicker, connections]),
                                  SettingsStyle.row(L("Native controller"), viewer),
                                  SettingsStyle.row(L("Sessions"), disconnectButton)]),
-            SettingsStyle.heading(L("Permissions")),
+            SettingsStyle.heading("Permissions"),
             SettingsStyle.group([SettingsStyle.row(L("Screen Recording"), recording,
                                     detail: recordingLabel, symbol: "rectangle.dashed.badge.record"),
                                  SettingsStyle.row(SettingsPrivacy.controlTitle, permissionButton,
                                     detail: permissionLabel, symbol: "keyboard")]),
-            SettingsStyle.heading(L("Access and network")),
+            SettingsStyle.heading("Access and network"),
             SettingsStyle.group([SettingsStyle.row(L("Authentication"), authenticationButton),
                                  SettingsStyle.block([accountLabel]),
                                  SettingsStyle.row(L("Access password"), passwordButton)]),
@@ -116,11 +116,11 @@ final class RemoteSettingsController: NSObject {
             SettingsStyle.note(L("All interfaces allows LAN and VPN connections. Use this Mac's actual connection address.")),
             SettingsStyle.group([SettingsStyle.row(L("Automatic private connection"), privacyButton),
                                  SettingsStyle.block([privacyLabel])]),
-            SettingsStyle.heading(L("Internet access")),
+            SettingsStyle.heading("Internet access"),
             SettingsStyle.group([SettingsStyle.row(L("Cloud signaling"), cloudButton),
                                  SettingsStyle.row(L("Vela Connect pairing"), pairButton), SettingsStyle.row(L("Relay"), relayButton),
                                  SettingsStyle.block([cloudStatus])]),
-            SettingsStyle.heading(L("Certificates")),
+            SettingsStyle.heading("Certificates"),
             SettingsStyle.group([SettingsStyle.block([certificateLabel]),
                                  SettingsStyle.row(L("Certificate"), trust),
                                  SettingsStyle.row(L("Public certificate"), export)]),
@@ -129,11 +129,14 @@ final class RemoteSettingsController: NSObject {
         refresh()
     }
 
-    func setPollingActive(_ active: Bool) {
+    var pollingActive: Bool { timer?.isValid == true }
+
+    func setPollingActive(_ active: Bool, refresh: Bool = false) {
         if active {
+            if timer == nil || refresh { self.refresh() }
             guard timer == nil else { return }
             let next = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+                MainActor.assumeIsolated { self?.refresh() }
             }
             next.tolerance = 0.25
             timer = next

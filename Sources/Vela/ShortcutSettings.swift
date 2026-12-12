@@ -58,7 +58,7 @@ final class ShortcutSettingsController: NSObject {
             return SettingsStyle.row(corner.title, button)
         }
         page = SettingsPageView(.shortcuts, sections: [SettingsStyle.group(rows), hint,
-            SettingsStyle.heading(L("Hot corners")), SettingsStyle.group(cornerRows),
+            SettingsStyle.heading("Hot corners"), SettingsStyle.group(cornerRows),
             SettingsStyle.note(L("Pause in a corner for half a second to start the countdown. Move out of the corner to cancel or wake the displays. macOS corners take priority."))])
         refresh()
     }
