@@ -26,7 +26,10 @@ struct StarRingLightPaths {
     @MainActor
     private static func loadDocument() throws -> Document {
         if let cachedDocument { return cachedDocument }
-        let url = Bundle.module.url(forResource:"StarRingPaths",withExtension:"json",subdirectory:"Assets")!
+        guard let url = AppResources.assets?.url(forResource: "StarRingPaths", withExtension: "json",
+                                                subdirectory: "Assets") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
         let document = try JSONDecoder().decode(Document.self,from:Data(contentsOf:url))
         cachedDocument = document
         return document

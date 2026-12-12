@@ -100,7 +100,7 @@ final class StarRingRenderer {
     init(device: any MTLDevice) throws {
         self.device = device
         guard let queue = device.makeCommandQueue(),
-              let url = Bundle.module.url(forResource: "StarRing", withExtension: "metal", subdirectory: "Assets") else {
+              let url = AppResources.assets?.url(forResource: "StarRing", withExtension: "metal", subdirectory: "Assets") else {
             throw NSError(domain: "StarRing", code: 1)
         }
         self.queue = queue

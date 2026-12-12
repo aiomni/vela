@@ -10,7 +10,7 @@ struct PetGeometry: Decodable {
     let moods: [String: PetMood]
 
     static func load() throws -> PetGeometry {
-        guard let url = Bundle.module.url(forResource: "pet", withExtension: "json", subdirectory: "Assets") else {
+        guard let url = AppResources.assets?.url(forResource: "pet", withExtension: "json", subdirectory: "Assets") else {
             throw NSError(domain: "Vela.Assets", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: L("Companion assets are missing. Rebuild the app.")])
         }

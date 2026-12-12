@@ -45,7 +45,7 @@ final class ShaderMaterials {
         device = gpu
         queue = gpu?.makeCommandQueue()
         do {
-            guard let gpu, let url = Bundle.module.url(forResource: "Materials", withExtension: "metal", subdirectory: "Assets") else {
+            guard let gpu, let url = AppResources.assets?.url(forResource: "Materials", withExtension: "metal", subdirectory: "Assets") else {
                 throw NSError(domain: "Vela.Materials", code: 1)
             }
             guard let queue else { throw NSError(domain:"Vela.Materials",code:3) }

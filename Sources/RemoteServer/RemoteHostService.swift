@@ -4,6 +4,7 @@ import IOKit.ps
 import IOKit.pwr_mgt
 import RemoteCore
 import RemoteRTC
+import VelaResources
 
 @MainActor
 public final class RemoteHostService {
@@ -1274,7 +1275,7 @@ public final class RemoteHostService {
               request.origin == nil || request.origin == "https://\(request.host)" else {
             return .error("Invalid request origin.", status: 403)
         }
-        if request.method == "GET", let asset = webAsset(request.path) { return asset }
+        if request.method == "GET", let asset = Self.webAsset(request.path) { return asset }
         guard request.path.hasPrefix("/api/") else { return .error("Not found.", status: 404) }
         if request.method == "POST", !(request.contentType?.lowercased().hasPrefix("application/json") ?? false) {
             return .error("Requests must use JSON.", status: 415)
@@ -1923,8 +1924,18 @@ public final class RemoteHostService {
         }
     }
 
+    private static let resources = PackageResources.bundle(named: "Vela_RemoteServer", development: .module)
     private static var cachedWebAssets: [String: RemoteResponse] = [:]
-    private func webAsset(_ path: String) -> RemoteResponse? {
+
+    package static var hasBundledWebClient: Bool {
+        guard PackageResources.isEmbedded(resources) else { return false }
+        return ["/", "/app.js", "/client-core.js", "/lossless.js", "/i18n.js", "/locales/zh-Hans.json",
+                "/style.css", "/frame-identity-worker.js", "/companion-icon.svg"].allSatisfy {
+            webAsset($0)?.body.isEmpty == false
+        }
+    }
+
+    private static func webAsset(_ path: String) -> RemoteResponse? {
         if let cached = Self.cachedWebAssets[path] { return cached }
         let name: String
         let mime: String
@@ -1940,7 +1951,7 @@ public final class RemoteHostService {
         case "/style.css": name = "style.css"; mime = "text/css; charset=utf-8"
         default: return nil
         }
-        guard let directory = Bundle.module.url(forResource: "Web", withExtension: nil),
+        guard let directory = resources?.url(forResource: "Web", withExtension: nil),
               let data = try? Data(contentsOf: directory.appendingPathComponent(name)) else { return nil }
         let response = RemoteResponse(body: data, contentType: mime)
         Self.cachedWebAssets[path] = response

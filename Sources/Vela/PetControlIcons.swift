@@ -59,7 +59,7 @@ enum PetControlIconStyle: String, CaseIterable {
         }
         let root = "Assets/ControlIcons"
         let directory = self == .spatial ? root : "\(root)/\(rawValue)"
-        guard let url = Bundle.module.url(forResource: asset.rawValue, withExtension: "png", subdirectory: directory),
+        guard let url = AppResources.assets?.url(forResource: asset.rawValue, withExtension: "png", subdirectory: directory),
               let image = NSImage(contentsOf: url) else {
             fatalError("Missing control icon: \(directory)/\(asset.rawValue)")
         }

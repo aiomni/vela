@@ -1,4 +1,5 @@
 import Foundation
+import VelaResources
 
 public enum VelaLanguage: String, CaseIterable, Sendable {
     case english = "en"
@@ -34,8 +35,15 @@ public enum Localization {
         defaults.set(language.rawValue, forKey: preferenceKey)
     }
 
+    private static let resources = PackageResources.bundle(named: "Vela_VelaLocalization", development: .module)
+
+    package static var hasBundledCatalog: Bool {
+        guard PackageResources.isEmbedded(resources) else { return false }
+        return text("Vela Connect", language: .simplifiedChinese) != "Vela Connect"
+    }
+
     static let chinese: [String: String] = {
-        guard let url = Bundle.module.url(forResource: "zh-Hans", withExtension: "json"),
+        guard let url = resources?.url(forResource: "zh-Hans", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let catalog = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
         return catalog

@@ -2,6 +2,17 @@ import VelaLocalization
 import AppKit
 import RemoteRTC
 
+if CommandLine.arguments.contains("--check-bundle-resources") {
+    do {
+        try AppResources.checkBundle()
+        print("PASS: Vela loaded its embedded catalog, companion assets, shaders and web client")
+        exit(0)
+    } catch {
+        fputs("Vela bundle resource check failed: \(error)\n", stderr)
+        exit(1)
+    }
+}
+
 runUpdateInstallerIfRequested()
 
 let removedCommandLineOptions: Set<String> = [

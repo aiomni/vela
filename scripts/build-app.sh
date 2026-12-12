@@ -147,6 +147,10 @@ if [[ -z "$offline_check" ]]; then
         codesign --force --options runtime "$timestamp_option" "${signing_keychain_options[@]}" --sign "$signing_identity" "$app_dir"
     fi
     codesign --verify --deep --strict "$app_dir"
+    if [[ "$product" == "Vela" ]]; then
+        "$app_dir/Contents/MacOS/Vela" --check-bundle-resources
+        "$app_dir/Contents/Applications/VelaConnect.app/Contents/MacOS/VelaConnect" --check-bundle-resources
+    fi
 fi
 plutil -lint "$app_dir/Contents/Info.plist"
 if [[ "$product" == "Vela" ]]; then

@@ -124,11 +124,17 @@ detaches it. For a real bundle, also verify codesign after mounting the DMG.
   ./scripts/build-app.sh release Vela
   codesign --verify --deep --strict dist/Vela.app
   plutil -lint dist/Vela.app/Contents/Info.plist
+  dist/Vela.app/Contents/MacOS/Vela --check-bundle-resources
+  dist/Vela.app/Contents/Applications/VelaConnect.app/Contents/MacOS/VelaConnect --check-bundle-resources
   ./scripts/build-app.sh release Vela --offline-check
 
 Packaging must include Vela_Vela.bundle, Vela_RemoteServer.bundle, and
 Vela_VelaLocalization.bundle, plus the controller and both languages of localized
 InfoPlist.strings. The controller also needs its localization resource bundle.
+Signed builds run both resource checks before returning. For release acceptance,
+repeat the checks on a mounted DMG and an extracted ZIP with the original SwiftPM
+build directory unavailable. Both executables must load their own embedded resources
+without starting an app session or a remote host.
 
 Intrusive live tests are not routine validation:
 - scripts/verify-lid-live.sh changes real pmset state and requests administrator
