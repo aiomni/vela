@@ -61,7 +61,8 @@ public final class RemotePeer: NSObject {
     public convenience init(sendingVideo: Bool, allowHEVC: Bool = false, iceServers: [CloudICE] = [], relayOnly: Bool = false) throws {
         try self.init(sendingVideo: sendingVideo, allowHEVC: allowHEVC, encoderFactory: nil, iceServers: iceServers, relayOnly: relayOnly)
     }
-    init(sendingVideo: Bool, allowHEVC: Bool, encoderFactory: RTCVideoEncoderFactory?, iceServers: [CloudICE] = [], relayOnly: Bool = false) throws {
+    init(sendingVideo: Bool, allowHEVC: Bool, encoderFactory: RTCVideoEncoderFactory?,
+         iceServers: [CloudICE] = [], relayOnly: Bool = false, loopbackOnly: Bool = false) throws {
         super.init()
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan
@@ -76,6 +77,15 @@ public final class RemotePeer: NSObject {
         _ = Self.factory // Initialize SSL once before constructing per-peer codec observers.
         let factory = RTCPeerConnectionFactory(encoderFactory: encoderFactory ?? DesktopEncoderFactory(hevc: allowHEVC, identity: sendingVideo ? frameIdentity : nil),
             decoderFactory: DesktopDecoderFactory(hevc: allowHEVC, identity: sendingVideo ? nil : frameIdentity))
+        if loopbackOnly {
+            let options = RTCPeerConnectionFactoryOptions()
+            options.ignoreLoopbackNetworkAdapter = false
+            options.ignoreWiFiNetworkAdapter = true
+            options.ignoreEthernetNetworkAdapter = true
+            options.ignoreVPNNetworkAdapter = true
+            options.ignoreCellularNetworkAdapter = true
+            factory.setOptions(options)
+        }
         guard let connection = factory.peerConnection(with: configuration,
             constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil), delegate: self) else {
             throw RemoteError.message("Unable to initialize WebRTC.")

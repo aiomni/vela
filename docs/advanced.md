@@ -50,13 +50,30 @@ Closed-lid sessions request administrator approval and temporarily manage `pmset
 4. In Vela Connect, verify the host's SHA-256 certificate fingerprint before trusting it. For a browser, export the public certificate, verify its fingerprint, and import it into the controller's trust store before entering a password. Never copy the private key.
 5. Connect, choose a display, and use the on-screen input tools as needed. Only one controller is allowed at a time. Changing authentication or the access password revokes existing sessions.
 
-**Browser device memory:** opt into **Remember this device for 30 days** at password sign-in. The same browser profile can then reload or reopen the same host address without entering the access password again; ordinary Disconnect keeps this authorization. To remove it, disconnect and use **Host setup → Forget this device**, or uncheck the option. **Settings → Remote → Disconnect all sessions**, changing Vela's authentication method or custom access password, disabling remote access, or changing the host certificate revokes remembered browser access. Credentials expire after 30 days, survive an ordinary Vela restart, and do not store the password. Clearing cookies, private browsing, or using another address/profile can require another password sign-in. Remembering the browser does not unlock macOS; the system lock screen still requires the current Mac password. Native Vela Connect is unchanged.
-
 The selected macOS account is the local account running Vela. Its password is verified by macOS and is not stored. Touch ID and Apple ID passwords are not supported. For an ordinary locked session, remote access shows the real macOS lock screen; click its password field and enter the Mac password to unlock. This does not cover FileVault or the first login after boot.
 
 Address-based connections use direct LAN or VPN reachability. HTTPS carries the page and signaling. WebRTC negotiates media ports with a preference for UDP.
 
-If video connects while the control channel is still opening, wait for the input status to change. Vela Connect and the browser try to reconnect if the channel closes or takes more than ten seconds to open. After five unsuccessful retries, reconnect from the toolbar.
+### Recent devices in Vela Connect
+
+After a successful LAN or VPN sign-in, Vela Connect shows the computer name and address under **Recent devices**. The first launch after an upgrade can recover the last address used by the older viewer. Choose **Sign in** to fill the address and enter the password, or **Connect to another Mac** to start with a blank form.
+
+- On a trusted controller, check **Remember this device for 30 days** before signing in. On the next visit, choose **Quick connect** on that row. Disconnecting keeps this permission. Reconnecting does not extend the 30 days.
+- Only the revocable device credential goes into this Mac’s Keychain. Passwords and live session tokens are never saved. Quick sign-in requires the same address, port and trusted certificate. It does not unlock a locked Mac.
+- Use **… → Sign in with password…** to use a password again or **… → Forget this device** to remove the entry and its local credential. Vela Connect also requests revocation on the host. If the host is offline, use **Settings → Remote → Disconnect all sessions** on the host to revoke all outstanding access. Forgetting a LAN entry leaves certificate trust and any separate internet pairing intact.
+- A changed certificate, expired grant or revocation requires a new password login. Compare the fingerprint again if the certificate changes. An ordinary network failure keeps the device available for retry.
+
+### Browser sign-in
+
+Opt into **Remember this device for 30 days** at password sign-in. The same browser profile can then reload or reopen the same host address without entering the access password again; ordinary Disconnect keeps this authorization. To remove it, disconnect and use **Host setup → Forget this device**, or uncheck the option. **Settings → Remote → Disconnect all sessions**, changing Vela's authentication method or custom access password, disabling remote access, or changing the host certificate revokes remembered browser access. Credentials expire after 30 days, survive an ordinary Vela restart, and do not store the password. Clearing cookies, private browsing, or using another address/profile can require another password sign-in. Remembering the browser does not unlock macOS; the system lock screen still requires the current Mac password.
+
+### Connection and session settings
+
+On the connection page, click the sliders button at the top right to set quality, streaming preference, lossless text and language before signing in. **⌘,** opens the same popover on this page or in an ordinary session.
+
+Vela Connect shows progress as soon as you choose **Connect**. Use **Cancel** to stop a pending attempt. After sign-in, use the toolbar to change displays, zoom, center the picture, send text, enter full screen, or disconnect. Look in the overflow menu for tools that do not fit. The sliders button opens **Session settings** for quality, streaming preferences, lossless text, language, and pairing. The footer keeps connection status separate from video metrics.
+
+If video connects while the control channel is still opening, wait for the input status to change. Vela Connect and the browser try to reconnect if the channel closes or takes more than ten seconds to open. After five unsuccessful retries, sign in again from the Vela Connect window or reconnect from the browser toolbar.
 
 Text input is limited to 8,192 UTF-8 bytes per second. Quotes, backslashes and other characters that require escaping can also reach the 16,384-byte message limit. If a send fails, ordinary text stays in the field for a manual retry in the same session. Password fields clear after each attempt. Neither client automatically resends input.
 
@@ -64,14 +81,16 @@ Text input is limited to 8,192 UTF-8 bytes per second. Quotes, backslashes and o
 
 1. Update Vela on both Macs. In Vela Connect, sign in, select a display and wait for a live, unlocked desktop with input available. Choose **Immersive control**.
 2. If prompted on the controller Mac, allow **Vela Connect** in **System Settings → Privacy & Security** under **Input Monitoring** and **Device Control and Data Access** (**Accessibility** on macOS 26). These permissions are separate from Vela's host permissions. Reopen Vela Connect if macOS requests it, then select the mode again.
-3. Check the computer name in the brief full-screen banner. Use the remote keyboard layout and input method. Try **⌘Tab**, **⌘Space** and **⌃←/→** with the host's default shortcuts. **⌘Q** targets the remote app. A single **Esc** goes to the remote Mac. The pointer stays inside the selected desktop. Option-scroll and two-finger scrolling both go to the host. macOS can reserve system gestures, so use **⌃←/→** for Spaces and **⌃↑** for Mission Control.
-4. Press **Control + Option + Esc** to restore the previous window, zoom and scroll position. The connection stays open. Click the picture to resume ordinary input or choose **Immersive control** again.
+3. Check the computer name in the brief full-screen banner. The remote Mac handles the keyboard layout, input method, and ordinary shortcuts including **⌘Tab**, **⌘Space**, **⌘Q**, and a single **Esc**. The pointer stays inside the selected desktop. Option-scroll and two-finger scrolling both go to the host.
+4. Check **Session settings → Immersive swipes** before entering. When available, try sliding sideways between two remote desktops, then up for Mission Control. Use the number of fingers configured for these gestures on the controller. Vela Connect forwards the swipe's motion, speed and phases so that you can pause, reverse, or cancel it. The host decides how to respond. This uses an undocumented macOS event format on macOS 26 and 27. Some gestures may remain local or be unavailable depending on macOS and trackpad settings. The mode does not transfer individual finger contacts or synthesize keyboard shortcuts.
+5. Hover over the small handle at the top center of the remote picture. Click the sliders button to open **Session settings**. The picture stays full screen while the keyboard and pointer return to this Mac. Closing the popover leaves input paused. Choose **Resume immersive control** in the popover or the top bar to request control again. If a stream change requires reconnection, enter immersive control again after video returns.
+6. To return to the session window, click **Exit immersive control** in the top bar. You can always press **Control + Option + Esc** instead. Both restore the previous window, zoom, and scroll position while keeping the connection open. Click the picture to resume ordinary input or choose **Immersive control** again.
 
 Losing focus, sleep, lost permissions, stale video, or a failed input channel releases capture. Reconnecting requires a fresh choice to enter. System emergency shortcuts remain local. Ordinary **Full screen** and browser controls keep their existing behavior.
 
 ### Self-hosted internet access
 
-Deploy the [Cloudflare signaling service](../self-host/cloudflare/README.md) in your account, then pair Vela Connect over your local network. Select the saved Mac from outside the home network. WebRTC uses direct connectivity when available and Cloudflare TURN for relayed connections.
+Deploy the [Cloudflare signaling service](../self-host/cloudflare/README.md) in your account, then select **Session settings → Pair for internet access** in Vela Connect during a LAN session. Select the saved Mac from outside the home network. WebRTC uses direct connectivity when available and Cloudflare TURN for relayed connections.
 
 ## Streaming quality
 

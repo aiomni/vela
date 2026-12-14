@@ -7,86 +7,32 @@ import WebRTC
 import RemoteCore
 import RemoteRTC
 
-private final class CertificateTrust: NSObject, URLSessionDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust,
-              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let certificate = chain.first else {
-            completionHandler(.performDefaultHandling, nil); return
-        }
-        let fingerprint = RemoteSecurity.hash(SecCertificateCopyData(certificate) as Data)
-        let endpoint = "\(challenge.protectionSpace.host):\(challenge.protectionSpace.port)"
-        let key = "remoteCertificate.\(endpoint)"
-        // Even when pinned, validate the certificate's hostname and validity using the leaf as its explicit anchor.
-        SecTrustSetAnchorCertificates(trust, [certificate] as CFArray)
-        SecTrustSetAnchorCertificatesOnly(trust, true)
-        guard SecTrustEvaluateWithError(trust, nil) else {
-            completionHandler(.cancelAuthenticationChallenge, nil); return
-        }
-        Task { @MainActor in
-            let saved = UserDefaults.standard.string(forKey: key)
-            if saved == fingerprint { completionHandler(.useCredential, URLCredential(trust: trust)); return }
-            let alert = NSAlert()
-            alert.messageText = saved == nil ? L("Confirm the remote computer's certificate") : L("The remote computer's certificate has changed")
-            alert.informativeText = L("Address: {0}\n\nCompare this fingerprint with the one in Vela Settings on the host Mac.\n\nSHA-256: {1}\n\n{2}", "\(endpoint)", "\(fingerprint)", "\(saved == nil ? L("After confirmation, this certificate will be checked automatically next time.") : L("A network address or certificate update may cause this change. Cancel if the fingerprints do not match."))")
-            alert.addButton(withTitle: L("Fingerprints match, continue"))
-            alert.addButton(withTitle: L("Cancel"))
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertFirstButtonReturn {
-                UserDefaults.standard.set(fingerprint, forKey: key)
-                completionHandler(.useCredential, URLCredential(trust: trust))
-            } else { completionHandler(.cancelAuthenticationChallenge, nil) }
-        }
-    }
-}
-
 @MainActor
 final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var window: NSWindow!
-    private let addressField = NSTextField(string: "")
-    private let passwordField = NSSecureTextField(string: "")
-    private let connectButton = NSButton(title: L("Connect"), target: nil, action: nil)
-    private let disconnectButton = NSButton(title: L("Disconnect"), target: nil, action: nil)
-    private let restoreDisplaysButton = NSButton(title: L("Restore all physical displays"), target: nil, action: nil)
+    private var window: ViewerWindow!
+    private let welcome = ViewerWelcome()
+    private lazy var sessionUI = ViewerSessionView(viewport: viewport)
+    private var message: NSTextField { sessionUI.window == nil ? welcome.feedback : sessionUI.status }
     private var privateDesktopVisible = false
     private var restoringDisplays = false
-    private let displayButton = NSPopUpButton()
     private var displayMenu = ViewerDisplayMenu()
-    private let qualityButton = NSPopUpButton()
-    private let streamPreference = NSPopUpButton()
-    private let zoomButton = NSPopUpButton()
-    private let immersiveButton = NSButton(title: L("Immersive control"), target: nil, action: nil)
     private var immersive: ImmersiveControl?
     private var immersiveComputer: String?
     private var immersiveDisplayID: UInt32?
     private var displayRevision = UUID()
     private var changingDisplay = false
     private var immersiveNotice: (text: String, until: TimeInterval)?
-    private let streamStatus = NSTextField(labelWithString: "")
     private var streamPresentation: (codec: String, reason: String?, state: String?)?
-    private let losslessButton = NSButton(checkboxWithTitle: L("Lossless text enhancement"), target: nil, action: nil)
     private let losslessPreferenceKey = "velaLosslessTextEnhancement"
     private var receiverMetrics = DesktopStreamMetrics()
     private var forceH264 = false
     private var attemptedHEVC = false
     private var peerStartedAt = 0.0
     private var lastDecodedFrames = 0.0
-    private let message = NSTextField(wrappingLabelWithString: L("Enter the host Mac's IP:port and the password for its selected authentication method. Mac account authentication accepts only the account running Vela. Touch ID is not supported. An existing connection can show the system lock screen for password entry."))
-    private let textField = NSTextField(string: "")
-    private let lockTextField = NSSecureTextField(string: "")
     private let surface = RemoteDesktopSurface()
     private lazy var viewport = RemoteDesktopViewport(surface: surface)
-    private let trustDelegate = CertificateTrust()
-    private lazy var http: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 20
-        configuration.timeoutIntervalForResource = 30
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        return URLSession(configuration: configuration, delegate: trustDelegate, delegateQueue: nil)
-    }()
-    private lazy var signaling = ViewerSignaling(http: http)
+    private let devices = ViewerDevices()
+    private let signaling = ViewerSignaling()
     private var cloudPair: CloudPair? { signaling.cloudPair }
     private var token: String? { signaling.token }
     private var connectionGeneration: UUID { signaling.generation }
@@ -96,120 +42,55 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     private var combinesPollFeedback = false
     private var hostAllowsInput = false
     private var savedPair: CloudPair?
-    private let cloudConnectButton = NSButton(title: "", target: nil, action: nil)
-    private let cloudPresence = NSTextField(labelWithString: "")
     private var presenceCheck: Task<Void, Never>?
-    private let pairButton = NSButton(title: L("Pair for internet access"), target: nil, action: nil)
     private let savedAccount = "controller.paired-host"
     private var peer: RemotePeer?
     private var mediaID: String?
     private var timer: Timer?
     private var pollingGeneration: UUID?
-    private var connecting = false
+    private var connecting = false { didSet { welcome.setConnecting(connecting) } }
     private var localCandidateCount = 0
     private var remoteCandidateCount = 0
     private var retries = 0
     private var languageObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 800),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = L("Vela Connect")
-        window.minSize = NSSize(width: 760, height: 680)
-        window.delegate = self; window.center(); window.isReleasedWhenClosed = false
-        let stack = NSStackView()
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        window.contentView!.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor, constant: -18),
-            stack.topAnchor.constraint(equalTo: window.contentView!.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: window.contentView!.bottomAnchor, constant: -18)
-        ])
-        addressField.placeholderString = "192.168.1.20:8443 / [fd00::1234]:8443"
-        addressField.stringValue = UserDefaults.standard.string(forKey: "lastRemoteAddress") ?? ""
-        addressField.widthAnchor.constraint(equalToConstant: 220).isActive = true
-        addressField.setAccessibilityLabel(L("Remote computer IP and port"))
-        passwordField.placeholderString = L("Custom / Mac account password")
-        passwordField.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        passwordField.setAccessibilityLabel(L("Remote access password"))
-        connectButton.target = self; connectButton.action = #selector(connect)
-        disconnectButton.target = self; disconnectButton.action = #selector(disconnectAction)
-        let toolbar = NSStackView(views: [NSTextField(labelWithString: L("Computer")), addressField, passwordField, connectButton, disconnectButton, NSView()])
-        toolbar.spacing = 8; stack.addArrangedSubview(toolbar)
-        toolbar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        welcome.devices.onSelect = { [weak self] device, quick in self?.selectDevice(device, quick: quick) }
+        welcome.devices.onForget = { [weak self] device in self?.forgetDevice(device) }
+        welcome.showRecent(devices.recent)
+        window = ViewerWindow(welcome: welcome)
+        window.delegate = self
+        welcome.connect.target = self; welcome.connect.action = #selector(connect)
+        welcome.password.target = self; welcome.password.action = #selector(connect)
+        welcome.settings.target = self; welcome.settings.action = #selector(welcomeSettings)
+        welcome.cancel.target = self; welcome.cancel.action = #selector(disconnectAction)
+        sessionUI.disconnect.target = self; sessionUI.disconnect.action = #selector(disconnectAction)
         savedPair = try? CloudVault.load(CloudPair.self, account: savedAccount)
-        cloudConnectButton.target = self; cloudConnectButton.action = #selector(connectCloud)
-        pairButton.target = self; pairButton.action = #selector(pairCloud)
-        immersiveButton.target = self
-        immersiveButton.action = #selector(enterImmersiveControl)
-        immersiveButton.setAccessibilityLabel(L("Immersive control"))
-        immersiveButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        cloudPresence.lineBreakMode = .byTruncatingTail
-        cloudPresence.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let cloudActions = NSStackView(views: [cloudConnectButton, cloudPresence, pairButton, NSView(), immersiveButton])
-        stack.addArrangedSubview(cloudActions)
-        cloudActions.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        refreshImmersiveButton()
-        refreshCloudButtons(); updatePresence()
-        displayButton.target = self; displayButton.action = #selector(changeDisplay)
-        qualityButton.addItems(withTitles: [L("Smooth · 1080p / 60"), L("Clear · 1440p / 30"), L("Full resolution · Up to 4K")])
-        qualityButton.selectItem(at: 2)
-        qualityButton.target = self; qualityButton.action = #selector(changeDisplay)
-        let full = NSButton(title: L("Full screen"), target: self, action: #selector(fullscreen))
-        let release = NSButton(title: L("Release keys"), target: self, action: #selector(releaseKeys))
-        let options = NSStackView(views: [displayButton, qualityButton, full, release, LanguagePicker(), NSView()])
-        options.spacing = 8; stack.addArrangedSubview(options)
-        options.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        streamPreference.addItems(withTitles: [L("Automatic"), L("Text clarity"), L("Smooth motion")])
-        let preferences = RemoteStreamPreference.allCases
-        let savedPreference = RemoteStreamPreference(rawValue: UserDefaults.standard.string(forKey: "velaStreamPreference") ?? "") ?? .automatic
-        streamPreference.selectItem(at: preferences.firstIndex(of: savedPreference) ?? 0)
-        streamPreference.target = self; streamPreference.action = #selector(changeStreamPreference)
-        streamPreference.setAccessibilityLabel(L("Streaming preference"))
-        streamStatus.font = .systemFont(ofSize: 11); streamStatus.textColor = .secondaryLabelColor
+        welcome.paired.target = self; welcome.paired.action = #selector(connectCloud)
+        sessionUI.pair.target = self; sessionUI.pair.action = #selector(pairCloud)
+        sessionUI.immersive.target = self; sessionUI.immersive.action = #selector(enterImmersiveControl)
+        sessionUI.display.target = self; sessionUI.display.action = #selector(changeDisplay)
+        sessionUI.quality.target = self; sessionUI.quality.action = #selector(changeDisplay)
+        sessionUI.fullScreen.target = self; sessionUI.fullScreen.action = #selector(fullscreen)
+        sessionUI.release.target = self; sessionUI.release.action = #selector(releaseKeys)
+        sessionUI.center.target = self; sessionUI.center.action = #selector(centerVideo)
+        sessionUI.preference.target = self; sessionUI.preference.action = #selector(changeStreamPreference)
         let losslessEnabled = UserDefaults.standard.object(forKey: losslessPreferenceKey) as? Bool ?? true
-        losslessButton.state = losslessEnabled ? .on : .off
-        losslessButton.target = self; losslessButton.action = #selector(changeLosslessPreference)
-        let streamRow = NSStackView(views: [streamPreference, losslessButton, streamStatus, NSView()])
-        streamRow.spacing = 8; stack.addArrangedSubview(streamRow)
-        streamRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        for (id, title) in [("fit", "Fit window"), ("1", "100% · Pixel for pixel"), ("1.5", "150% · Zoom in"), ("2", "200% · Zoom in"), ("4", "400% · Zoom in")] {
-            zoomButton.addItem(withTitle: L(title)); zoomButton.lastItem?.representedObject = id
-        }
-        zoomButton.setAccessibilityLabel(L("Video size"))
-        zoomButton.target = self; zoomButton.action = #selector(changeZoom)
-        let centerVideo = NSButton(title: L("Center video"), target: self, action: #selector(centerVideo))
-        let zoomHint = NSTextField(labelWithString: L("Option-scroll to pan. Scroll controls the remote Mac."))
-        zoomHint.font = .systemFont(ofSize: 11); zoomHint.textColor = .secondaryLabelColor
-        zoomButton.toolTip = L("Pixel-for-pixel view preserves available detail. Zooming cannot restore detail lost in transmission.")
-        let zoomRow = NSStackView(views: [zoomButton, centerVideo, zoomHint, NSView()])
-        zoomRow.spacing = 8; stack.addArrangedSubview(zoomRow)
-        zoomRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        stack.addArrangedSubview(viewport)
-        viewport.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        viewport.heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
-        viewport.setContentHuggingPriority(.defaultLow, for: .vertical)
+        sessionUI.lossless.state = losslessEnabled ? .on : .off
+        sessionUI.lossless.target = self; sessionUI.lossless.action = #selector(changeLosslessPreference)
+        sessionUI.zoom.target = self; sessionUI.zoom.action = #selector(changeZoom)
         surface.onInput = { [weak self] input in self?.sendOrdinaryInput(input) }
         surface.onRelease = { [weak self] in self?.sendOrdinaryInput(RemoteInput(type: "release")) }
-        textField.placeholderString = L("Enter text to send to the remote computer")
-        lockTextField.placeholderString = L("Click the system password field first, then enter text here to send")
-        lockTextField.setAccessibilityLabel(L("Text for the system password field"))
-        lockTextField.target = self; lockTextField.action = #selector(sendText)
-        lockTextField.isHidden = true
-        let send = NSButton(title: L("Send text"), target: self, action: #selector(sendText))
-        textField.target = self; textField.action = #selector(sendText)
-        let textRow = NSStackView(views: [textField, lockTextField, send]); textRow.spacing = 8
-        stack.addArrangedSubview(textRow); textRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        message.font = .systemFont(ofSize: 12); message.textColor = .secondaryLabelColor
-        message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        restoreDisplaysButton.target = self; restoreDisplaysButton.action = #selector(restorePhysicalDisplays)
-        restoreDisplaysButton.isHidden = true
-        let statusRow = NSStackView(views: [message, restoreDisplaysButton]); statusRow.spacing = 8
-        stack.addArrangedSubview(statusRow); statusRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        sessionUI.secureText.target = self; sessionUI.secureText.action = #selector(sendText)
+        sessionUI.text.target = self; sessionUI.text.action = #selector(sendText)
+        sessionUI.send.target = self; sessionUI.send.action = #selector(sendText)
+        sessionUI.restore.target = self; sessionUI.restore.action = #selector(restorePhysicalDisplays)
+        refreshImmersiveButton()
+        refreshCloudButtons(); updatePresence()
         let menu = NSMenu()
         let appItem = NSMenuItem(); let appMenu = NSMenu()
+        appMenu.addItem(withTitle: L("Settings…"), action: #selector(toggleSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L("Quit Vela Connect"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu; menu.addItem(appItem)
         let editItem = NSMenuItem(); let editMenu = NSMenu(title: L("Edit"))
@@ -221,16 +102,23 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let selected = self.selectedDisplay
-                LocalizationUI.refreshWindows()
+                LocalizationUI.refresh(NSApp.mainMenu)
+                self.welcome.refreshLanguage()
+                self.sessionUI.refreshLanguage()
+                self.immersive?.refreshLanguage()
+                if self.welcome.window != nil { self.window.title = L("Vela Connect") }
                 self.showDisplays(self.displayMenu.displays, selected: selected)
                 self.renderStreamStatus(); self.refreshCloudButtons(); self.refreshImmersiveButton()
             }
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
-    private var selectedDisplay: UInt32? { ViewerDisplayMenu.selectedID(in: displayButton) }
-    private var quality: DesktopQuality { DesktopQuality.allCases[max(0, qualityButton.indexOfSelectedItem)] }
-    func applicationDidBecomeActive(_ notification: Notification) { updatePresence() }
+    private var selectedDisplay: UInt32? { ViewerDisplayMenu.selectedID(in: sessionUI.display) }
+    private var quality: DesktopQuality { DesktopQuality.allCases[max(0, sessionUI.quality.indexOfSelectedItem)] }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if welcome.window != nil, !connecting { welcome.devices.update(devices.recent) }
+        updatePresence()
+    }
     private var immersiveReady: Bool {
         guard let peer, let displayID = immersiveDisplayID else { return false }
         return token != nil && mediaID != nil && !reconnect.active && !restoringDisplays && !changingDisplay &&
@@ -238,8 +126,8 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             selectedDisplay == displayID && surface.displayID == displayID && surface.inputAllowed && surface.hasLiveVideo
     }
     private func refreshImmersiveButton() {
-        immersiveButton.isEnabled = immersive == nil && immersiveReady
-        immersiveButton.toolTip = L("Control the remote Mac in full screen. Press ⌃⌥Esc to return to this Mac.")
+        sessionUI.immersive.isEnabled = immersive == nil && immersiveReady
+        sessionUI.immersive.toolTip = L("Control the remote Mac in full screen. Press ⌃⌥Esc to return to this Mac.")
     }
     private func showImmersiveNotice(_ text: String) {
         immersiveNotice = (text, ProcessInfo.processInfo.systemUptime + 6)
@@ -258,11 +146,12 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             return
         }
         guard ImmersivePresentation.checkPermissions(in: window) else { return }
+        sessionUI.closeEditor()
         let previousRouting = surface.routing
         surface.releaseAll()
         surface.routing = .immersive
         let control = ImmersiveControl(displayID: displayID, computer: computer,
-            presentation: ImmersivePresentation(owner: window, viewport: viewport),
+            presentation: ImmersivePresentation(owner: window, viewport: viewport, sessionUI: sessionUI),
             sessionReady: { [weak self, weak peer] in
                 guard let self, let peer, self.peer === peer, self.immersiveDisplayID == displayID else { return false }
                 return self.immersiveReady
@@ -282,25 +171,27 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     }
     private func updatePresence() {
         presenceCheck?.cancel()
-        guard let pair = savedPair else { cloudPresence.stringValue = ""; return }
+        guard let pair = savedPair else { welcome.presence.stringValue = ""; return }
         presenceCheck = Task {
             let status: String
             do {
                 _ = try await CloudHTTP.data(pair.endpoint.request("status", bearer: pair.bearer))
                 status = L("Cloud service online")
             } catch { status = L(error.localizedDescription) }
-            if !Task.isCancelled { cloudPresence.stringValue = status }
+            if !Task.isCancelled { welcome.presence.stringValue = status }
         }
     }
     private func refreshCloudButtons() {
-        cloudConnectButton.isHidden = savedPair == nil
-        cloudConnectButton.title = L("Connect to {0}", savedPair?.name ?? "Mac")
-        disconnectButton.isEnabled = connecting || token != nil
-        cloudConnectButton.isEnabled = !connecting
-        pairButton.isEnabled = token != nil && cloudPair == nil && !connecting
+        welcome.paired.isHidden = savedPair == nil
+        welcome.presence.isHidden = savedPair == nil
+        welcome.paired.title = L("Connect to {0}", savedPair?.name ?? "Mac")
+        sessionUI.disconnect.isEnabled = connecting || token != nil
+        welcome.paired.isEnabled = !connecting
+        sessionUI.pair.isEnabled = token != nil && cloudPair == nil && !connecting
     }
     @objc private func pairCloud() {
         guard !connecting, cloudPair == nil, token != nil else { return }
+        sessionUI.options.performClose(nil)
         let generation = connectionGeneration
         Task {
             guard generation == connectionGeneration else { return }
@@ -338,71 +229,169 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         guard !connecting, let pair = savedPair else { return }
         beginConnection(pair: pair)
     }
-    @objc private func connect() {
-        guard !connecting else { return }
-        beginConnection(pair: nil)
+    @objc private func toggleSettings() {
+        guard immersive == nil else { return }
+        if welcome.window != nil { welcomeSettings() } else { sessionUI.toggleSessionSettings() }
     }
-    private func beginConnection(pair: CloudPair?) {
-        let previous = endSession()
-        let sessionID = signaling.sessionID
-        connecting = true; connectButton.isEnabled = false; refreshCloudButtons()
-        connectTask = Task {
-            defer {
-                if sessionID == signaling.sessionID {
-                    connectTask = nil
-                    connecting = false; connectButton.isEnabled = true; passwordField.stringValue = ""; refreshCloudButtons()
-                }
-            }
-            await logout(previous)
-            guard sessionID == signaling.sessionID, !Task.isCancelled else { return }
+
+    @objc private func welcomeSettings() {
+        guard !connecting, welcome.window != nil else { return }
+        sessionUI.toggleOptions(from: welcome.settings, context: .welcome)
+    }
+
+    private func selectDevice(_ device: ViewerDevice, quick: Bool) {
+        guard !connecting, welcome.window != nil, devices.recent.contains(device),
+              let endpoint = ViewerEndpoint(device.address) else { return }
+        welcome.feedback.stringValue = ""
+        if quick {
             do {
-                if let pair {
-                    signaling.cloudPair = pair
-                    try await refreshCloudEpoch(pair)
-                    try await resumeCloudSession()
-                } else {
-                    try await loginLAN()
+                if let grant = try devices.grant(for: endpoint) {
+                    welcome.address.stringValue = endpoint.address
+                    beginConnection(pair: nil, quick: grant)
+                    return
                 }
-                guard sessionID == signaling.sessionID, !Task.isCancelled else { return }
-                retries = 0; forceH264 = false
-                try await startPeer()
+                welcome.devices.update(devices.recent)
+                welcome.feedback.stringValue = L("Quick sign-in expired. Enter the password again.")
             } catch {
-                guard sessionID == signaling.sessionID, !(error is CancellationError), !Task.isCancelled else { return }
-                passwordField.stringValue = ""
-                let failed = endSession()
-                message.stringValue = L(error.localizedDescription)
-                await logout(failed)
+                welcome.feedback.textColor = .systemRed
+                welcome.feedback.stringValue = L("Keychain unavailable.")
+            }
+        }
+        welcome.showForm(address: endpoint.address, remembered: !quick && device.canResume)
+    }
+
+    private func forgetDevice(_ device: ViewerDevice) {
+        guard !connecting, welcome.window != nil, devices.recent.contains(device),
+              let endpoint = ViewerEndpoint(device.address) else { return }
+        let alert = NSAlert()
+        alert.messageText = L("Forget {0}?", device.title)
+        alert.informativeText = L("Remove {0} and its quick sign-in credential from this Mac. You can connect again using the password.", device.address)
+        alert.addButton(withTitle: L("Forget this device"))
+        alert.addButton(withTitle: L("Cancel"))
+        alert.beginSheetModal(for: window) { [weak self] choice in
+            guard let self, choice == .alertFirstButtonReturn, !self.connecting,
+                  self.welcome.window != nil, self.devices.recent.contains(device) else { return }
+            do {
+                let previous = try self.devices.grant(for: endpoint)
+                try self.devices.forget(endpoint)
+                self.welcome.address.stringValue = ""
+                self.welcome.showRecent(self.devices.recent)
+                self.welcome.feedback.textColor = .secondaryLabelColor
+                self.welcome.feedback.stringValue = L("Device forgotten. Enter the password next time.")
+                guard let previous else { return }
+                let sessionID = self.signaling.sessionID
+                Task {
+                    do { try await ViewerLANConnection(endpoint, requiredPin: previous.fingerprint).revoke(previous) }
+                    catch {
+                        guard self.signaling.sessionID == sessionID, self.welcome.window != nil else { return }
+                        self.welcome.feedback.stringValue = L("Removed from this Mac. The remote Mac could not confirm revocation.")
+                    }
+                }
+            } catch {
+                self.welcome.feedback.textColor = .systemRed
+                self.welcome.feedback.stringValue = L("Keychain unavailable.")
             }
         }
     }
 
-    private func loginLAN() async throws {
-        let raw = addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: raw.hasPrefix("https://") ? raw : "https://\(raw)"),
-              url.scheme == "https", let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
-              url.query == nil, url.fragment == nil, ["", "/"].contains(url.path), url.port != nil else {
+    @objc private func connect() {
+        guard !connecting, welcome.window != nil else { return }
+        if welcome.showingRecent {
+            welcome.feedback.stringValue = ""
+            welcome.showForm(address: "")
+            return
+        }
+        welcome.feedback.textColor = .systemRed
+        guard !welcome.address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            message.stringValue = L("Enter the remote Mac’s address and port.")
+            window.makeFirstResponder(welcome.address)
+            return
+        }
+        guard !welcome.password.stringValue.isEmpty else {
+            message.stringValue = L("Enter the remote access password.")
+            window.makeFirstResponder(welcome.password)
+            return
+        }
+        beginConnection(pair: nil)
+    }
+    private func beginConnection(pair: CloudPair?, quick: ViewerGrant? = nil) {
+        signaling.logout(endSession())
+        let sessionID = signaling.sessionID
+        connecting = true; refreshCloudButtons()
+        if let name = pair?.name ?? devices.recent.first(where: { $0.address == quick?.address })?.title {
+            LocalizationUI.bind(welcome.feedback, "Connecting to {0}…", arguments: [name])
+        }
+        connectTask = Task {
+            defer {
+                if sessionID == signaling.sessionID {
+                    connectTask = nil
+                    connecting = false; welcome.password.stringValue = ""; refreshCloudButtons()
+                }
+            }
+            guard sessionID == signaling.sessionID, !Task.isCancelled else { return }
+            do {
+                var quickSignInUnavailable = false
+                if let pair {
+                    try await signaling.waitForLogout(pair: pair)
+                    signaling.cloudPair = pair
+                    try await refreshCloudEpoch(pair)
+                    try await resumeCloudSession()
+                } else {
+                    quickSignInUnavailable = try await loginLAN(quick: quick)
+                }
+                guard sessionID == signaling.sessionID, !Task.isCancelled else { return }
+                retries = 0; forceH264 = false
+                welcome.password.stringValue = ""
+                window.showSession(sessionUI, computer: pair?.name ?? signaling.baseURL?.host ?? L("Vela Connect"))
+                message.stringValue = L("Establishing a live video connection…")
+                try await startPeer()
+                if quickSignInUnavailable, sessionID == signaling.sessionID {
+                    showImmersiveNotice(L("Connected, but quick sign-in could not be saved."))
+                }
+            } catch {
+                guard sessionID == signaling.sessionID, !(error is CancellationError), !Task.isCancelled else { return }
+                welcome.password.stringValue = ""
+                let failed = endSession()
+                if error is ViewerQuickAccessError, let quick, let endpoint = ViewerEndpoint(quick.address) {
+                    try? devices.clearGrant(for: endpoint)
+                    welcome.devices.update(devices.recent)
+                    welcome.showForm(address: endpoint.address)
+                }
+                welcome.feedback.textColor = .systemRed
+                message.stringValue = L(error.localizedDescription)
+                signaling.logout(failed)
+            }
+        }
+    }
+
+    private func loginLAN(quick: ViewerGrant?) async throws -> Bool {
+        guard let endpoint = ViewerEndpoint(quick?.address ?? welcome.address.stringValue) else {
             throw RemoteError.message(L("Enter IPv4:port or [IPv6]:port, for example [fd00::1234]:8443."))
         }
-        signaling.baseURL = url
-        let generationID = connectionGeneration
-        let authentication = try await object("authentication")
-        try signaling.requireCurrent(generationID)
-        guard let mode = authentication["mode"] as? String,
-              ["customPassword", "macOSAccount"].contains(mode),
-              let generation = authentication["generation"] as? String else {
-            throw RemoteError.message(L("The host's authentication method is invalid. Update Vela on the host Mac."))
+        let generation = connectionGeneration
+        try await signaling.waitForLogout(baseURL: endpoint.url)
+        let connection = ViewerLANConnection(endpoint, requiredPin: quick?.fingerprint)
+        signaling.lan = connection
+        let remember = quick == nil && welcome.remember.state == .on
+        let previous = quick ?? (try? devices.grant(for: endpoint))
+        let password = quick == nil ? welcome.password.stringValue : nil
+        welcome.password.stringValue = ""
+        let login = try await connection.authenticate(password: password, remember: remember, previous: previous) { account in
+            guard generation == self.connectionGeneration else { return }
+            if let account {
+                LocalizationUI.bind(self.message, "Verifying local account {0}…", arguments: [account])
+            } else {
+                self.message.stringValue = L("Verifying custom password…")
+            }
         }
-        if mode == "macOSAccount" {
-            LocalizationUI.bind(message, "Verifying local account {0}…", arguments: [authentication["account"] as? String ?? ""])
-        } else {
-            message.stringValue = L("Verifying custom password…")
+        try signaling.requireCurrent(generation)
+        signaling.token = login.token
+        do {
+            try devices.record(endpoint, grant: login.grant, resumed: quick != nil)
+        } catch {
+            return true
         }
-        let password = passwordField.stringValue; passwordField.stringValue = ""
-        let login = try await object("login", body: ["password": password, "mode": mode, "generation": generation])
-        guard let token = login["token"] as? String else { throw RemoteError.message(L("Invalid login response.")) }
-        try signaling.requireCurrent(generationID)
-        signaling.token = token; passwordField.stringValue = ""
-        UserDefaults.standard.set(raw, forKey: "lastRemoteAddress")
+        return remember && login.grant == nil
     }
     private func startPeer() async throws {
         let sessionID = signaling.sessionID
@@ -431,7 +420,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         guard let displayID = selectedDisplay else { throw RemoteError.message(L("Select a display.")) }
         let capability = await DesktopHEVC.capability.value
         try signaling.requireCurrent(generation)
-        attemptedHEVC = capability.available && !forceH264 && losslessButton.state != .on
+        attemptedHEVC = capability.available && !forceH264 && sessionUI.lossless.state != .on
         var iceServers = [CloudICE]()
         if cloudPair != nil {
             iceServers = try JSONDecoder().decode(CloudICEConfiguration.self, from: await signaling.request("cloud/ice")).iceServers
@@ -462,6 +451,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
         peer.onState = { [weak self, weak peer] state in
             guard let self, let peer, self.peer === peer else { return }
+            self.sessionUI.setConnected(state == .connected)
             if state == .connected {
                 self.peerStartedAt = ProcessInfo.processInfo.systemUptime
                 self.reconnect.recovered()
@@ -475,7 +465,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                 self.refreshInputAccess()
                 if self.reconnect.pending == nil {
                     self.message.stringValue = self.surface.inputAllowed
-                        ? L("Connected · Click the screen to control · ⌃⌥Esc releases the keyboard")
+                        ? L("Click the screen to control")
                         : L("Connecting control channel…")
                 }
             } else {
@@ -492,12 +482,16 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         observeLossless(peer, generation: generation)
         peer.onEnhancement = { [weak self, weak peer] data in
             guard let self, let peer, self.peer === peer, self.surface.losslessAllowed,
-                  self.losslessButton.state == .on else { return }
+                  self.sessionUI.lossless.state == .on else { return }
             self.surface.lossless.receive(data)
         }
         let offer = try await peer.makeOffer()
         try signaling.requireCurrent(generation)
-        let answer = try await object("offer", body: ["sdp": offer, "displayID": displayID, "quality": quality.rawValue, "stream": try JSONSerialization.jsonObject(with: JSONEncoder().encode(currentStreamFeedback())), "hevc": attemptedHEVC, "immersiveControl": true])
+        let answer = try await object("offer", body: [
+            "sdp": offer, "displayID": displayID, "quality": quality.rawValue,
+            "stream": try JSONSerialization.jsonObject(with: JSONEncoder().encode(currentStreamFeedback())),
+            "hevc": attemptedHEVC, "immersiveControl": true, "trackpadSwipes": DesktopTrackpad.isSupported
+        ])
         try signaling.requireCurrent(generation)
         guard let sdp = answer["sdp"] as? String, let id = answer["mediaID"] as? String else {
             throw RemoteError.message(L("Connection canceled or invalid response."))
@@ -505,8 +499,16 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         mediaID = id
         combinesPollFeedback = cloudPair != nil && answer["pollFeedback"] as? String == "1"
         if answer["immersiveControl"] as? String == "1" {
+            sessionUI.supportsSwipes = DesktopTrackpad.isSupported && answer["trackpadSwipes"] as? String == "1"
             let name = (answer["computerName"] as? String)?.components(separatedBy: .controlCharacters).joined()
             immersiveComputer = String((name?.isEmpty == false ? name : nil)?.prefix(128) ?? "Mac")
+            if let name = immersiveComputer, name != "Mac" {
+                window.title = name
+                if let endpoint = signaling.lan?.endpoint, cloudPair == nil {
+                    window.subtitle = endpoint.url.host ?? endpoint.address
+                    devices.name(name, for: endpoint)
+                }
+            }
         }
         try await peer.accept(answer: sdp)
         try signaling.requireCurrent(generation)
@@ -568,23 +570,24 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             hostAllowsInput = value["inputPermission"] as? Bool == true &&
                 session?["requiresAccountVerification"] as? Bool != true && session?["recovering"] as? Bool != true
             refreshInputAccess()
-            if textField.isHidden != locked || session?["requiresAccountVerification"] as? Bool == true {
-                textField.stringValue = ""; lockTextField.stringValue = ""
+            if sessionUI.text.isHidden != locked || session?["requiresAccountVerification"] as? Bool == true {
+                sessionUI.closeEditor()
+                sessionUI.text.stringValue = ""
             }
-            if !surface.inputAllowed { lockTextField.stringValue = "" }
-            textField.isHidden = locked; lockTextField.isHidden = !locked
+            if !surface.inputAllowed { sessionUI.secureText.stringValue = "" }
+            sessionUI.text.isHidden = locked; sessionUI.secureText.isHidden = !locked
             let physicalDisplaysOff = session?["displaySleepRequested"] as? Bool == true || session?["state"] as? String == "blackout"
             let automaticPrivacy = session?["automaticPrivacy"] as? Bool == true
             let companionBlackout = session?["companionBlackout"] as? Bool == true
             let recovering = session?["recovering"] as? Bool == true
             privateDesktopVisible = automaticPrivacy && session?["state"] as? String == "blackout" && session?["recovering"] as? Bool != true
-            restoreDisplaysButton.title = automaticPrivacy ? L("Lock Mac and restore physical displays") : L("Restore all physical displays")
-            restoreDisplaysButton.isHidden = !physicalDisplaysOff || companionBlackout
-            restoreDisplaysButton.isEnabled = !restoringDisplays && peer.connectionState == .connected
-            displayButton.isEnabled = !physicalDisplaysOff || (companionBlackout && !recovering)
-            qualityButton.isEnabled = displayButton.isEnabled
+            sessionUI.restore.title = automaticPrivacy ? L("Lock Mac and restore physical displays") : L("Restore all physical displays")
+            sessionUI.restore.isHidden = !physicalDisplaysOff || companionBlackout
+            sessionUI.restore.isEnabled = !restoringDisplays && peer.connectionState == .connected
+            sessionUI.display.isEnabled = !physicalDisplaysOff || (companionBlackout && !recovering)
+            sessionUI.quality.isEnabled = sessionUI.display.isEnabled
             surface.renderer.isHidden = session?["requiresAccountVerification"] as? Bool == true || session?["recovering"] as? Bool == true
-            surface.losslessAllowed = !changingDisplay && losslessButton.state == .on && ["local", "blackout"].contains(session?["state"] as? String ?? "") && !surface.renderer.isHidden
+            surface.losslessAllowed = !changingDisplay && sessionUI.lossless.state == .on && ["local", "blackout"].contains(session?["state"] as? String ?? "") && !surface.renderer.isHidden
             if session?["requiresAccountVerification"] as? Bool == true {
                 message.stringValue = L("The current user has left the local console. Return to this account on the host Mac.")
             } else if session?["recovering"] as? Bool == true {
@@ -600,7 +603,9 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             } else if session?["state"] as? String == "blackout" {
                 message.stringValue = L("Virtual display only: local keyboard or mouse input restores physical displays.")
             } else if peer.connectionState == .connected {
-                message.stringValue = L("Connected · Click the screen to control · ⌃⌥Esc releases the keyboard")
+                message.stringValue = window.firstResponder === surface
+                    ? L("Controlling the remote Mac · ⌃⌥Esc to release")
+                    : L("Click the screen to control")
             }
             if revision == displayRevision, let rawDisplays = value["displays"], let selected = value["displayID"] as? UInt32 {
                 let data = try JSONSerialization.data(withJSONObject: rawDisplays)
@@ -615,7 +620,13 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             let confirmedDisplay = desktopAvailable ? value["displayID"] as? UInt32 : nil
             if confirmedDisplay != immersiveDisplayID { surface.requireFreshVideo() }
             immersiveDisplayID = confirmedDisplay
-            if let immersive, !immersiveReady || immersive.displayID != immersiveDisplayID { immersive.interrupt() }
+            if let immersive {
+                if immersive.inSettings {
+                    if locked || surface.renderer.isHidden || !hostAllowsInput || selectedDisplay != immersive.displayID {
+                        immersive.interrupt()
+                    }
+                } else if !immersiveReady || immersive.displayID != immersiveDisplayID { immersive.interrupt() }
+            }
             refreshImmersiveButton()
             let data = try JSONSerialization.data(withJSONObject: value["candidates"] ?? [])
             let candidates = try JSONDecoder().decode([RemoteICECandidate].self, from: data)
@@ -634,7 +645,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             try signaling.requireCurrent(generation)
             if cloudPair != nil, let selected = statistics.first(where: { $0["type"] == "transport" })?["selectedCandidatePairId"],
                let relay = statistics.first(where: { $0["id"] == selected })?["relay"] {
-                cloudPresence.stringValue = relay == "true" ? L("Connected via TURN") : L("Connected directly")
+                window.subtitle = relay == "true" ? L("Connected via TURN") : L("Connected directly")
             }
             if attemptedHEVC, peer.activeVideoCodec == "H264" { attemptedHEVC = false; forceH264 = true }
             let decoded = statistics.filter { $0["type"] == "inbound-rtp" && ($0["kind"] == "video" || $0["mediaType"] == "video") }
@@ -653,11 +664,11 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         } catch {
             guard generation == connectionGeneration, !(error is CancellationError), !Task.isCancelled else { return }
             if report(error, generation: generation) { scheduleReconnect(.signaling) }
-            else if (error as? ViewerRequestError)?.status == 403 { closePeer() }
+            else if (error as? ViewerRequestError)?.status == 403 { endWithError(L(error.localizedDescription)) }
         }
     }
     private func showDisplays(_ displays: [RemoteDisplay], selected: UInt32?) {
-        displayMenu.update(displayButton, displays: displays, selected: selected)
+        displayMenu.update(sessionUI.display, displays: displays, selected: selected)
     }
 
     @objc private func restorePhysicalDisplays() {
@@ -677,7 +688,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
         guard self.mediaID == mediaID else { return }
         surface.releaseAll()
-        restoringDisplays = true; restoreDisplaysButton.isEnabled = false
+        restoringDisplays = true; sessionUI.restore.isEnabled = false
         refreshInputAccess()
         let generation = connectionGeneration
         Task {
@@ -710,7 +721,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         hostAllowsInput = false
         surface.inputAllowed = false
         surface.releaseAll()
-        lockTextField.stringValue = ""
+        sessionUI.secureText.stringValue = ""
         scheduleReconnect(.channel)
         peer.closeInputChannels()
     }
@@ -721,6 +732,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         let status = (error as? ViewerRequestError)?.status
         if status == 401 {
             _ = endSession()
+            welcome.feedback.textColor = .systemRed
             message.stringValue = L(error.localizedDescription)
             return false
         }
@@ -728,15 +740,22 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         return status != 403
     }
 
+    private func endWithError(_ text: String) {
+        let previous = endSession()
+        welcome.feedback.textColor = .systemRed
+        message.stringValue = text
+        signaling.logout(previous)
+    }
+
     private func scheduleReconnect(_ reason: ViewerReconnect.Reason) {
         guard token != nil else { return }
         reconnect.cancelChannelWait()
         immersive?.channelFailed()
         if retries >= 5, reconnect.pending == nil {
-            closePeer()
-            message.stringValue = L("Automatic reconnection failed. Reconnect using the toolbar.")
+            endWithError(L("Automatic reconnection failed. Connect again."))
             return
         }
+        sessionUI.showWaiting(true, reconnecting: true)
         if reason == .channel { message.stringValue = L("Connection interrupted. Recovering…") }
         let sessionID = signaling.sessionID
         reconnect.schedule(reason) { [weak self] in
@@ -755,7 +774,9 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
                 if self.report(error, generation: self.connectionGeneration) {
                     self.message.stringValue = L("Reconnection failed: {0}", L(error.localizedDescription))
                     self.scheduleReconnect(.signaling)
-                } else if (error as? ViewerRequestError)?.status == 403 { self.closePeer() }
+                } else if (error as? ViewerRequestError)?.status == 403 {
+                    self.endWithError(L(error.localizedDescription))
+                }
             }
         }
         refreshInputAccess()
@@ -780,6 +801,9 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     private func closePeer() {
         reconnect.cancelChannelWait()
         immersive?.stop()
+        sessionUI.setConnected(false)
+        sessionUI.closeEditor()
+        sessionUI.supportsSwipes = false
         immersiveComputer = nil; immersiveDisplayID = nil; immersiveNotice = nil
         changingDisplay = false; restoringDisplays = false
         displayRevision = UUID()
@@ -790,10 +814,10 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         surface.inputAllowed = false
         surface.releaseAll()
         _ = peer?.sendInput(RemoteInput(type: "release"))
-        lockTextField.stringValue = ""
-        textField.isHidden = false; lockTextField.isHidden = true
-        restoreDisplaysButton.isHidden = true
-        displayButton.isEnabled = true; qualityButton.isEnabled = true
+        sessionUI.secureText.stringValue = ""
+        sessionUI.text.isHidden = false; sessionUI.secureText.isHidden = true
+        sessionUI.restore.isHidden = true
+        sessionUI.display.isEnabled = true; sessionUI.quality.isEnabled = true
         timer?.invalidate(); timer = nil
         peer?.remoteVideo?.remove(surface.videoSink)
         surface.resetVideoSession()
@@ -804,29 +828,33 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
     private func endSession() -> ViewerTransport {
         reconnect.cancel()
         connecting = false
-        connectButton.isEnabled = true
         closePeer()
         let previous = signaling.endSession()
         textSubmission = ViewerTextSubmission()
-        textField.stringValue = ""
+        sessionUI.text.stringValue = ""
+        sessionUI.options.performClose(nil)
+        sessionUI.showWaiting(false)
+        if welcome.window == nil { welcome.showRecent(devices.recent) }
+        else { welcome.devices.update(devices.recent) }
+        window.showWelcome(welcome)
         showDisplays([], selected: nil)
         refreshCloudButtons()
         return previous
     }
-    private func logout(_ previous: ViewerTransport) async {
-        if previous.token != nil { _ = try? await previous.request("logout", body: Data("{}".utf8)) }
-    }
     private func disconnect(notify: Bool) async {
         connectTask?.cancel()
         connectTask = nil
-        passwordField.stringValue = ""
+        welcome.password.stringValue = ""
         let previous = endSession()
+        welcome.feedback.textColor = .secondaryLabelColor
         message.stringValue = L("Disconnected")
-        if notify { await logout(previous) }
+        if notify { await signaling.logout(previous)?.value }
     }
     @objc private func disconnectAction() { Task { await disconnect(notify: true) } }
     @objc private func changeDisplay() {
-        immersive?.stop()
+        UserDefaults.standard.set(quality.rawValue, forKey: "velaViewerQuality")
+        guard token != nil else { return }
+        if immersive?.inSettings != true { immersive?.stop() }
         immersiveDisplayID = nil
         refreshImmersiveButton()
         surface.releaseAll()
@@ -852,7 +880,11 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
     }
     private func renderStreamStatus() {
-        guard let presentation = streamPresentation else { streamStatus.stringValue = ""; return }
+        guard let presentation = streamPresentation else {
+            sessionUI.metrics.stringValue = ""
+            sessionUI.metrics.toolTip = nil
+            return
+        }
         let label: String
         switch presentation.reason {
         case "network": label = L("Network limited · Reducing workload")
@@ -862,25 +894,26 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
             label = presentation.state == "refining" ? L("Restoring text detail") :
                 presentation.state == "idle" ? L("Static desktop · Saving bandwidth") : L("Adaptive streaming")
         }
-        streamStatus.stringValue = L("{0} · {1}", presentation.codec, label)
+        sessionUI.metrics.stringValue = L("{0} · {1}", presentation.codec, label)
+        sessionUI.metrics.toolTip = sessionUI.metrics.stringValue
     }
     private func currentStreamFeedback(decode: Double? = nil, dropped: Double? = nil) -> RemoteStreamFeedback {
         let scale = surface.window?.backingScaleFactor ?? 1
         let size = viewport.immersive ? surface.bounds.size : viewport.bounds.size
         let fit = viewport.immersive || viewport.zoom == nil
-        return RemoteStreamFeedback(preference: RemoteStreamPreference.allCases[max(0, streamPreference.indexOfSelectedItem)], lossless: losslessButton.state == .on,
+        return RemoteStreamFeedback(preference: RemoteStreamPreference.allCases[max(0, sessionUI.preference.indexOfSelectedItem)], lossless: sessionUI.lossless.state == .on,
             viewportWidth: fit ? max(1, min(16384, Int(size.width * scale))) : nil,
             viewportHeight: fit ? max(1, min(16384, Int(size.height * scale))) : nil,
             decodeMilliseconds: decode, droppedFrameRatio: dropped)
     }
     @objc private func changeZoom() {
         surface.releaseAll()
-        viewport.setZoom(Double(zoomButton.selectedItem?.representedObject as? String ?? "fit"))
+        viewport.setZoom(Double(sessionUI.zoom.selectedItem?.representedObject as? String ?? "fit"))
         changeStreamPreference()
     }
     @objc private func centerVideo() { surface.releaseAll(); viewport.centerVideo() }
     private func observeLossless(_ peer: RemotePeer, generation: UUID) {
-        guard losslessButton.state == .on else { peer.frameIdentity.observe(nil); return }
+        guard sessionUI.lossless.state == .on else { peer.frameIdentity.observe(nil); return }
         peer.frameIdentity.observe { [weak self, weak peer] marker in
             Task { @MainActor in
                 guard let self, let peer, self.peer === peer, self.connectionGeneration == generation else { return }
@@ -890,15 +923,15 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         }
     }
     @objc private func changeLosslessPreference() {
-        UserDefaults.standard.set(losslessButton.state == .on, forKey: losslessPreferenceKey)
+        UserDefaults.standard.set(sessionUI.lossless.state == .on, forKey: losslessPreferenceKey)
         surface.losslessAllowed = false
         if let peer { observeLossless(peer, generation: connectionGeneration) }
-        if losslessButton.state == .on && attemptedHEVC { scheduleReconnect(.codec) }
-        else if losslessButton.state == .off && !forceH264 {
+        if sessionUI.lossless.state == .on && attemptedHEVC { scheduleReconnect(.codec) }
+        else if sessionUI.lossless.state == .off && !forceH264 {
             let generation = connectionGeneration
             Task {
                 if await DesktopHEVC.capability.value.available, generation == connectionGeneration,
-                   losslessButton.state == .off { scheduleReconnect(.codec) }
+                   sessionUI.lossless.state == .off { scheduleReconnect(.codec) }
             }
         }
         changeStreamPreference()
@@ -911,7 +944,7 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         Task { await sendFeedback(feedback, mediaID: mediaID, generation: generation) }
     }
     @objc private func sendText() {
-        let field = lockTextField.isHidden ? textField : lockTextField
+        let field = sessionUI.secureText.isHidden ? sessionUI.text : sessionUI.secureText
         let allowed = surface.inputAllowed && surface.routing == .ordinary
         switch textSubmission.submit(field, allowed: allowed, send: { peer?.sendInput($0) == true }) {
         case .empty: break
@@ -919,14 +952,14 @@ final class RemoteViewerApplication: NSObject, NSApplicationDelegate, NSWindowDe
         case .tooLong: message.stringValue = L("This text is too long to send. Split it into smaller parts.")
         case .rateLimited: message.stringValue = L("Text limit reached. Wait a second and try again.")
         case .rejected: inputChannelFailed()
-        case .sent: window.makeFirstResponder(surface)
+        case .sent: sessionUI.closeEditor(); window.makeFirstResponder(surface)
         }
     }
     @objc private func fullscreen() { window.toggleFullScreen(nil) }
-    @objc private func releaseKeys() { surface.releaseAll(); window.makeFirstResponder(addressField) }
+    @objc private func releaseKeys() { surface.releaseAll(); window.makeFirstResponder(nil) }
     func windowDidResignKey(_ notification: Notification) {
         if immersive?.requesting == true { immersive?.interrupt() }
-        surface.releaseAll(); lockTextField.stringValue = ""
+        surface.releaseAll(); sessionUI.secureText.stringValue = ""
     }
     func windowWillClose(_ notification: Notification) { immersive?.stop(); NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -942,7 +975,9 @@ final class RemoteDesktopViewport: NSView {
     private let surface: RemoteDesktopSurface
     private(set) var zoom: Double?
     private var savedCenter: NSPoint?
-    var videoSize: CGSize { surface.renderer.frame.size }
+    var onImmersiveLayout: ((NSRect) -> Void)?
+    var videoFrame: NSRect { surface.renderer.frame }
+    var videoSize: CGSize { videoFrame.size }
     var immersive: Bool { savedCenter != nil }
     fileprivate init(surface: RemoteDesktopSurface) {
         self.surface = surface
@@ -973,9 +1008,9 @@ final class RemoteDesktopViewport: NSView {
     func restoreVideo() {
         guard let center = savedCenter else { return }
         savedCenter = nil
+        onImmersiveLayout = nil
         surface.removeFromSuperview()
         surface.autoresizingMask = []
-        surface.layer?.cornerRadius = 8
         scrollView.documentView = surface
         updateDocument(center: center)
     }
@@ -993,6 +1028,7 @@ final class RemoteDesktopViewport: NSView {
         guard !immersive else {
             surface.needsLayout = true
             surface.layoutSubtreeIfNeeded()
+            onImmersiveLayout?(videoFrame)
             return
         }
         let center = center ?? visibleVideoCenter(), visible = scrollView.contentView.bounds.size
@@ -1122,6 +1158,30 @@ final class RemoteDesktopViewport: NSView {
             document.resetVideoSession()
             check(!document.hasLiveVideo, "Reconnecting cannot reuse the previous video frame")
         } else { check(false, "Synthetic video frame creation") }
+
+        // Measure the fitted renderer inside the real window, including its
+        // toolbar, clip view and footer. No screen capture or peer is required.
+        window.contentView = nil
+        let viewer = ViewerWindow(welcome: ViewerWelcome())
+        let session = ViewerSessionView(viewport: viewport)
+        session.status.stringValue = L("Click the screen to control")
+        session.metrics.stringValue = L("{0} · {1}", "H264", L("Adaptive streaming"))
+        viewer.showSession(session, computer: "Mac")
+        session.setConnected(true)
+        viewer.setFrame(NSRect(x: 0, y: 0, width: 1464, height: 879), display: false)
+        document.updateVideoSize(NSSize(width: 3420, height: 2214))
+        session.superview?.layoutSubtreeIfNeeded()
+        let fitted = viewport.videoSize
+        print("Fitted renderer: \(Int(fitted.width.rounded())) x \(Int(fitted.height.rounded())) points")
+        check(fitted.height >= 780 && abs(fitted.width / fitted.height - 3420.0 / 2214) < 0.001,
+              "A 1464 x 879 session fits the remote picture without stretching")
+        session.toggleEditor()
+        session.layoutSubtreeIfNeeded()
+        check(viewport.videoSize.height < fitted.height, "The text drawer uses space only when visible")
+        session.closeEditor()
+        session.layoutSubtreeIfNeeded()
+        check(viewport.videoSize == fitted, "Closing the text drawer restores the complete picture")
+        viewer.close()
         print("Viewport checks: \(count), result: \(passed ? "PASS" : "FAIL")")
         return passed
     }
@@ -1203,7 +1263,7 @@ private final class RemoteDesktopSurface: NSView, RTCVideoViewDelegate {
     override var isFlipped: Bool { true }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor; layer?.cornerRadius = 8
+        wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor
         addSubview(renderer); renderer.delegate = self
         addSubview(enhancement); enhancement.isHidden = true
         lossless.onChange = { [weak self] tiles, width, height in

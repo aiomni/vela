@@ -35,6 +35,7 @@ public final class DesktopInput {
     private var lease: Lease?
     private var lastReleasedID: UUID?
     private var expiry: Task<Void, Never>?
+    private var activeSwipe: RemoteTrackpadSwipe?
     private var scrollRemainder = CGPoint.zero
     private let eventSink: ((CGEvent) -> Void)?
     private let isolatedBounds: CGRect?
@@ -53,7 +54,8 @@ public final class DesktopInput {
         return CGDisplayBounds(displayID)
     }
 
-    public func receive(_ data: Data, pointerChannel: Bool, acknowledge: ((RemoteInputReceipt) -> Bool)? = nil) {
+    public func receive(_ data: Data, pointerChannel: Bool, allowSwipes: Bool = false,
+                        acknowledge: ((RemoteInputReceipt) -> Bool)? = nil) {
         guard enabled else { return }
         guard eventSink != nil || CGPreflightPostEventAccess() else { releaseAll(); return }
         guard let input = RemoteInput.decodePacket(data, using: decoder) else { return }
@@ -87,6 +89,13 @@ public final class DesktopInput {
         }
         let flags = flags(input.modifiers ?? [])
         switch input.type {
+        case "swipe":
+            guard allowSwipes, lease != nil, DesktopTrackpad.isSupported, let sample = input.swipe,
+                  activeBounds(for: input.displayID) != nil else { return }
+            if sample.phase == .began { cancelSwipe() }
+            else if activeSwipe?.axis != sample.axis { return }
+            guard postSwipe(sample, flags: flags) else { releaseAll(); return }
+            activeSwipe = sample.isTerminal ? nil : sample
         case "pointer":
             let button = input.button ?? 0
             let cgButton: CGMouseButton = button == 2 ? .right : button == 1 ? .center : .left
@@ -200,7 +209,22 @@ public final class DesktopInput {
             event?.post(tap: destination == .lockScreen ? .cghidEventTap : .cgSessionEventTap)
         }
     }
+    private func postSwipe(_ sample: RemoteTrackpadSwipe, flags: CGEventFlags) -> Bool {
+        guard destination == .desktop,
+              let pair = DesktopTrackpad.events(for: sample, at: location, source: source) else { return false }
+        post(pair.swipe, flags: flags)
+        post(pair.marker, flags: flags)
+        return true
+    }
+
+    private func cancelSwipe() {
+        guard let activeSwipe else { return }
+        self.activeSwipe = nil
+        _ = postSwipe(activeSwipe.cancellation, flags: [])
+    }
+
     public func releaseAll() {
+        cancelSwipe()
         if let lease {
             lastReleasedID = lease.id
             lastClickButton = -1

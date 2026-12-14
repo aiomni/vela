@@ -8,6 +8,14 @@ protocol ImmersivePresenter: AnyObject {
     var onKey: ((UInt16, CGEventType, NSEvent.ModifierFlags) -> Bool)? { get set }
     var onPointer: ((NSEvent, CGSize) -> Void)? { get set }
     var onInterrupt: (() -> Void)? { get set }
+    var onExit: (() -> Void)? { get set }
+    var onSettings: (() -> Void)? { get set }
+    var onResume: (() -> Void)? { get set }
+    func showSettings()
+    func setResumeEnabled(_ enabled: Bool)
+    func refreshLanguage()
+    var onSwipe: ((RemoteTrackpadSwipe, NSEvent.ModifierFlags) -> Void)? { get set }
+    func handleShelf(_ event: NSEvent, position: CGPoint) -> Bool
     func start(computer: String) throws
     func stop()
 }
@@ -16,7 +24,7 @@ protocol ImmersivePresenter: AnyObject {
 /// re-arm the keyboard, even when the user stays on the same display.
 @MainActor
 final class ImmersiveControl: NSObject {
-    private enum Phase { case idle, requesting, presenting, controlling, stopped }
+    private enum Phase { case idle, requesting, presenting, controlling, settings, stopped }
     private var phase: Phase = .idle
     private var lease: ImmersiveLease
     private var input = ImmersiveInput(position: .zero)
@@ -32,6 +40,8 @@ final class ImmersiveControl: NSObject {
     private var moveScheduled = false
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private(set) var didEnter = false
+    var inSettings: Bool { phase == .settings }
+    func refreshLanguage() { presentation.refreshLanguage() }
     var requesting: Bool { phase == .requesting }
     var displayID: UInt32 { lease.displayID }
 
@@ -49,7 +59,6 @@ final class ImmersiveControl: NSObject {
 
     func start() {
         guard phase == .idle else { return }
-        phase = .requesting
         let workspace = NSWorkspace.shared.notificationCenter
         for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
                       NSWorkspace.sessionDidResignActiveNotification] {
@@ -58,20 +67,47 @@ final class ImmersiveControl: NSObject {
         for event in [NSApplication.willResignActiveNotification, NSApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)), name: event, object: nil)
         }
-        // A user who has moved on while waiting for the host must never be pulled into capture.
-        pendingMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            self?.stop()
-            return event
-        }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkConnection() }
         }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
+        requestControl()
+    }
+
+    private func requestControl() {
+        phase = .requesting
+        // A user who has moved on while waiting for the host must never be pulled into capture.
+        pendingMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            self?.stop()
+            return event
+        }
         checkConnection()
     }
 
+    /// The popover is ordinary local AppKit UI. Release the current lease in
+    /// full. Closing it, or receiving a delayed receipt, cannot resume input.
+    private func showSettings() {
+        guard phase == .controlling else { return }
+        phase = .settings
+        pendingMove = nil
+        guard send(lease.tag(RemoteInput(type: "release"))) else { channelFailed(); return }
+        presentation.setResumeEnabled(sessionReady())
+        presentation.showSettings()
+    }
+
+    private func resume() {
+        guard inSettings, sessionReady(), presentation.healthy else { return }
+        lease = ImmersiveLease(displayID: displayID, now: now)
+        requestControl()
+    }
+
     func checkConnection() {
+        if inSettings {
+            guard presentation.healthy else { interrupt(); return }
+            presentation.setResumeEnabled(sessionReady())
+            return
+        }
         guard phase == .requesting || phase == .controlling else { return }
         guard sessionReady(), presentation.healthy else { interrupt(); return }
         guard !lease.expired(at: now) else { channelFailed(); return }
@@ -86,8 +122,19 @@ final class ImmersiveControl: NSObject {
         removePendingMonitor()
         phase = .presenting
         input = ImmersiveInput(position: CGPoint(x: x, y: y))
+        presentation.onExit = { [weak self] in self?.stop() }
+        presentation.onSettings = { [weak self] in self?.showSettings() }
+        presentation.onResume = { [weak self] in self?.resume() }
         presentation.onInterrupt = { [weak self] in self?.interrupt() }
         presentation.onKey = { [weak self] code, type, flags in self?.key(code, type, flags) ?? false }
+        presentation.onSwipe = { [weak self] swipe, flags in
+            guard let self, self.phase == .controlling else { return }
+            self.flushMove()
+            var packet = RemoteInput(type: "swipe")
+            packet.swipe = swipe
+            packet.modifiers = ImmersiveInput.modifiers(flags, includeCapsLock: true)
+            self.forward(packet)
+        }
         presentation.onPointer = { [weak self] event, size in self?.pointer(event, size) }
         do {
             try presentation.start(computer: computer)
@@ -115,6 +162,10 @@ final class ImmersiveControl: NSObject {
 
     private func pointer(_ event: NSEvent, _ size: CGSize) {
         guard phase == .controlling, let action = input.pointer(event, videoSize: size) else { return }
+        if presentation.handleShelf(event, position: input.position) {
+            pendingMove = nil
+            return
+        }
         if action.action == "move" {
             pendingMove = action
             let delay = 0.008 - (now - lastMove)
@@ -161,6 +212,7 @@ final class ImmersiveControl: NSObject {
 
     func stop(reason: String? = nil) {
         guard phase != .stopped else { return }
+        let released = inSettings
         phase = .stopped
         timer?.invalidate(); timer = nil
         pendingMove = nil
@@ -169,7 +221,7 @@ final class ImmersiveControl: NSObject {
         NotificationCenter.default.removeObserver(self)
         // Restore the user's machine before even attempting to send the release.
         presentation.stop()
-        _ = send(lease.tag(RemoteInput(type: "release")))
+        if !released { _ = send(lease.tag(RemoteInput(type: "release"))) }
         didEnd(reason)
     }
 }

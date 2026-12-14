@@ -244,3 +244,45 @@ final class ViewerSessionTests: XCTestCase {
         }
     }
 }
+
+extension ViewerSessionTests {
+    @MainActor
+    func testQuickReconnectWaitsOnlyForLogoutOfSameEndpoint() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DelayedViewerResponse.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let signaling = ViewerSignaling(http: session)
+        let endpoint = try XCTUnwrap(ViewerEndpoint("viewer.invalid:8443"))
+        var requests = DelayedViewerResponse.requests.stream.makeAsyncIterator()
+        signaling.baseURL = endpoint.url
+        signaling.token = UUID().uuidString
+        let old = signaling.endSession()
+        signaling.logout(old)
+        let next = await requests.next()
+        let logout = try XCTUnwrap(next)
+        XCTAssertEqual(logout.request.url?.lastPathComponent, "logout")
+        var ready = false
+        let wait = Task {
+            try await signaling.waitForLogout(baseURL: endpoint.url)
+            ready = true
+        }
+        try await signaling.waitForLogout(baseURL: ViewerEndpoint("viewer.invalid:8444")?.url)
+        await Task.yield()
+        XCTAssertFalse(ready)
+        try logout.finish(200)
+        try await wait.value
+        XCTAssertTrue(ready)
+        signaling.logout(old)
+        let pending = await requests.next()
+        let abandoned = Task { try await signaling.waitForLogout(baseURL: endpoint.url) }
+        await Task.yield()
+        abandoned.cancel()
+        _ = signaling.endSession()
+        try XCTUnwrap(pending).finish(200)
+        do {
+            try await abandoned.value
+            XCTFail("A canceled quick login continued after the session changed")
+        } catch is CancellationError {}
+    }
+}

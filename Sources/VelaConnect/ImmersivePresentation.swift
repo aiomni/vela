@@ -39,7 +39,7 @@ final class ImmersiveWindow: NSWindow {
         case .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
              .rightMouseDown, .rightMouseUp, .rightMouseDragged,
              .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel:
-            pointer?(event)
+            if let pointer { pointer(event) } else { super.sendEvent(event) }
         default: super.sendEvent(event)
         }
     }
@@ -60,7 +60,7 @@ final class ImmersiveWindow: NSWindow {
         title.lineBreakMode = .byTruncatingMiddle
         title.maximumNumberOfLines = 1
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let shortcut = NSTextField(labelWithString: L("Press ⌃⌥Esc to return to this Mac"))
+        let shortcut = NSTextField(labelWithString: L("Hover at the top center for settings or exit. Press ⌃⌥Esc to return to this Mac."))
         shortcut.font = .systemFont(ofSize: 13)
         let stack = NSStackView(views: [title, shortcut])
         stack.orientation = .vertical
@@ -106,8 +106,26 @@ final class ImmersivePresentation: NSObject, NSWindowDelegate, ImmersivePresente
     var onKey: ((UInt16, CGEventType, NSEvent.ModifierFlags) -> Bool)?
     var onPointer: ((NSEvent, CGSize) -> Void)?
     var onInterrupt: (() -> Void)?
+    var onExit: (() -> Void)?
+    var onSettings: (() -> Void)?
+    var onResume: (() -> Void)?
+    var onSwipe: ((RemoteTrackpadSwipe, NSEvent.ModifierFlags) -> Void)?
+    private let sessionUI: ViewerSessionView
+    private let forwardsSwipes: Bool
+    private var swipeCapture = ImmersiveSwipeCapture()
+    private let shelf = ImmersiveShelf()
+    private weak var hint: NSView?
 
-    init(owner: NSWindow, viewport: RemoteDesktopViewport) {
+    func handleShelf(_ event: NSEvent, position: CGPoint) -> Bool {
+        let button = event.type == .scrollWheel ? 0 : event.buttonNumber
+        let consumed = shelf.route(event.type, button: button, position: position, video: viewport.videoFrame)
+        if shelf.expanded { hint?.removeFromSuperview() }
+        return consumed
+    }
+
+    init(owner: NSWindow, viewport: RemoteDesktopViewport, sessionUI: ViewerSessionView) {
+        self.sessionUI = sessionUI
+        self.forwardsSwipes = sessionUI.supportsSwipes
         self.owner = owner
         self.viewport = viewport
     }
@@ -147,16 +165,26 @@ final class ImmersivePresentation: NSObject, NSWindowDelegate, ImmersivePresente
 
     var healthy: Bool {
         let local = DesktopSessionSnapshot.current()
-        guard focused, Self.hasPermissions, local.state == "local", local.loginDone else { return false }
-        guard let window else { return true }
-        guard let tap, window.occlusionState.contains(.visible), let screen = window.screen,
+        guard Self.hasPermissions, local.state == "local", local.loginDone else { return false }
+        guard let window else { return focused }
+        guard window.occlusionState.contains(.visible), let screen = window.screen,
               screen.frame == window.frame,
               let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
               number.uint32Value == displayID else { return false }
+        if shelf.paused {
+            return NSApp.isActive && window.isVisible && (window.isKeyWindow || sessionUI.options.isShown)
+        }
+        guard focused, let tap else { return false }
         return CGEvent.tapIsEnabled(tap: tap)
     }
 
     func start(computer: String) throws {
+        if let window, shelf.paused, let displayID, healthy, focused {
+            releaseCapture()
+            shelf.setPaused(false)
+            try capture(in: window, display: displayID)
+            return
+        }
         guard window == nil, healthy, let screen = owner.screen,
               let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
               let cursor = CGEvent(source: nil)?.location else {
@@ -169,6 +197,27 @@ final class ImmersivePresentation: NSObject, NSWindowDelegate, ImmersivePresente
         let stage = ImmersiveWindow(frame: screen.frame, safeAreaTop: screen.safeAreaInsets.top)
         window = stage
         stage.delegate = self
+        originalOptions = NSApp.presentationOptions
+        stage.setFrame(screen.frame, display: false)
+        viewport.presentVideo(in: stage.videoContainer)
+        stage.makeKeyAndOrderFront(nil)
+        originalCursor = cursor
+        try capture(in: stage, display: display)
+        hint = stage.showHint(computer: computer)
+        shelf.onExit = { [weak self] in self?.onExit?() }
+        shelf.onSettings = { [weak self] in
+            guard let self else { return }
+            if self.shelf.paused { self.toggleSettings() } else { self.onSettings?() }
+        }
+        shelf.onResume = { [weak self] in self?.requestResume() }
+        viewport.onImmersiveLayout = { [weak shelf] frame in shelf?.position(in: frame) }
+        shelf.position(in: viewport.videoFrame)
+        stage.videoContainer.addSubview(shelf)
+    }
+
+    private func capture(in stage: ImmersiveWindow, display: CGDirectDisplayID) throws {
+        let bounds = CGDisplayBounds(display)
+        NSApp.presentationOptions = [.hideDock, .hideMenuBar, .disableProcessSwitching, .disableCursorLocationAssistance]
         stage.pointer = { [weak self] event in
             guard let self else { return }
             guard self.focused, event.cgEvent?.getIntegerValueField(.eventSourceUserData) != DesktopInput.generatedEventTag else {
@@ -177,28 +226,61 @@ final class ImmersivePresentation: NSObject, NSWindowDelegate, ImmersivePresente
             }
             self.onPointer?(event, self.viewport.videoSize)
         }
-        originalOptions = NSApp.presentationOptions
-        NSApp.presentationOptions = [.hideDock, .hideMenuBar, .disableProcessSwitching, .disableCursorLocationAssistance]
-        stage.setFrame(screen.frame, display: false)
-        viewport.presentVideo(in: stage.videoContainer)
-        stage.makeKeyAndOrderFront(nil)
-        guard window === stage, focused, viewport.videoSize.width > 0, viewport.videoSize.height > 0, installKeyboardTap() else {
+        guard window === stage, focused, viewport.videoSize.width > 0, viewport.videoSize.height > 0, installInputTap() else {
             throw RemoteError.message(L("Keyboard capture failed. Check Vela Connect permissions and try again."))
         }
         let pointerFailure = RemoteError.message(L("The pointer could not be confined to the remote desktop."))
         guard CGDisplayHideCursor(display) == .success else { throw pointerFailure }
         cursorHidden = true
-        originalCursor = cursor
         guard CGAssociateMouseAndMouseCursorPosition(0) == .success else { throw pointerFailure }
         mouseDetached = true
         guard CGWarpMouseCursorPosition(CGPoint(x: bounds.midX, y: bounds.midY)) == .success else { throw pointerFailure }
-        stage.showHint(computer: computer)
     }
 
-    private func installKeyboardTap() -> Bool {
+    func refreshLanguage() { shelf.refreshLanguage() }
+
+    func setResumeEnabled(_ enabled: Bool) {
+        shelf.resume.isEnabled = enabled
+        sessionUI.resume.isEnabled = enabled
+    }
+
+    func showSettings() {
+        guard let stage = window, focused, let displayID else { onInterrupt?(); return }
+        stage.pointer = nil
+        shelf.setPaused(true)
+        let local = shelf.settings.convert(NSPoint(x: shelf.settings.bounds.midX, y: shelf.settings.bounds.midY), to: nil)
+        let bounds = CGDisplayBounds(displayID)
+        let cursor = CGPoint(x: bounds.minX + local.x, y: bounds.minY + stage.frame.height - local.y)
+        releaseCapture(cursor: cursor)
+        NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+        observer = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.shelf.paused, event.keyCode == kVK_Escape,
+                  event.modifierFlags.intersection([.control, .option, .command, .shift]) == [.control, .option] else {
+                return event
+            }
+            self.onExit?()
+            return nil
+        }
+        toggleSettings()
+    }
+
+    private func toggleSettings() {
+        sessionUI.toggleOptions(from: shelf.settings, context: .immersive) { [weak self] in self?.requestResume() }
+    }
+
+    private func requestResume() {
+        guard shelf.paused, NSApp.isActive, let window else { return }
+        sessionUI.options.close()
+        window.makeKey()
+        guard focused else { onInterrupt?(); return }
+        onResume?()
+    }
+
+    private func installInputTap() -> Bool {
         // Never disable system emergency shortcuts. Only filter keystrokes while
         // this viewer owns the foreground, before menu shortcuts are evaluated.
-        let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
+        var events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
+        if forwardsSwipes { events += [DesktopTrackpad.swipeType, DesktopTrackpad.markerType] }
         let mask = events.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
             options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, context in
@@ -229,27 +311,44 @@ final class ImmersivePresentation: NSObject, NSWindowDelegate, ImmersivePresente
             onInterrupt?()
             return false
         }
-        guard let code = UInt16(exactly: event.getIntegerValueField(.keyboardEventKeycode)) else { return false }
         let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+        if type == DesktopTrackpad.swipeType || type == DesktopTrackpad.markerType {
+            guard forwardsSwipes else { return false }
+            switch swipeCapture.accept(event) {
+            case .local: return false
+            case .marker: return true
+            case .forward(let swipe): onSwipe?(swipe, flags); return true
+            }
+        }
+        guard let code = UInt16(exactly: event.getIntegerValueField(.keyboardEventKeycode)) else { return false }
         return onKey?(code, type, flags) ?? false
     }
 
-    func windowDidResignKey(_ notification: Notification) { onInterrupt?() }
+    func windowDidResignKey(_ notification: Notification) {
+        if !shelf.paused { onInterrupt?() }
+    }
     func windowWillClose(_ notification: Notification) { onInterrupt?() }
+
+    private func releaseCapture(cursor: CGPoint? = nil) {
+        swipeCapture = ImmersiveSwipeCapture()
+        if let observer { NSEvent.removeMonitor(observer); self.observer = nil }
+        if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes); self.tapSource = nil }
+        if let tap { CFMachPortInvalidate(tap); self.tap = nil }
+        if mouseDetached {
+            if let target = cursor ?? originalCursor, NSApp.isActive { CGWarpMouseCursorPosition(target) }
+            CGAssociateMouseAndMouseCursorPosition(1)
+            mouseDetached = false
+        }
+        if cursorHidden { CGDisplayShowCursor(displayID ?? CGMainDisplayID()); cursorHidden = false }
+    }
 
     func stop() {
         let stage = window
         stage?.delegate = nil
         stage?.pointer = nil
-        if let observer { NSEvent.removeMonitor(observer); self.observer = nil }
-        if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes); self.tapSource = nil }
-        if let tap { CFMachPortInvalidate(tap); self.tap = nil }
-        if mouseDetached {
-            if let originalCursor, NSApp.isActive { CGWarpMouseCursorPosition(originalCursor) }
-            CGAssociateMouseAndMouseCursorPosition(1)
-            mouseDetached = false
-        }
-        if cursorHidden { CGDisplayShowCursor(displayID ?? CGMainDisplayID()); cursorHidden = false }
+        if shelf.paused { sessionUI.options.close() }
+        shelf.removeFromSuperview()
+        releaseCapture()
         displayID = nil
         if let originalOptions { NSApp.presentationOptions = originalOptions; self.originalOptions = nil }
         viewport.restoreVideo()

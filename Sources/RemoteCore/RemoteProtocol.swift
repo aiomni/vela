@@ -41,6 +41,7 @@ public struct RemoteInput: Codable, Sendable {
     public var displayID: UInt32?
     /// Only immersive control tags events. Normal viewers keep the original wire format.
     public var leaseID: UUID?
+    public var swipe: RemoteTrackpadSwipe?
     public init(type: String) { self.type = type }
     public static func heartbeat(leaseID: UUID, displayID: UInt32, sequence: UInt64) -> Self {
         var input = Self(type: "heartbeat")
@@ -70,7 +71,11 @@ public struct RemoteInput: Codable, Sendable {
 
     private func validFields() -> Bool {
         if leaseID != nil && (displayID == nil || type == "text") { return false }
+        if type != "swipe" && swipe != nil { return false }
         switch type {
+        case "swipe":
+            guard leaseID != nil, swipe?.isValid == true, action == nil, code == nil, text == nil,
+                  button == nil, x == nil, y == nil, deltaX == nil, deltaY == nil, sequence == nil else { return false }
         case "heartbeat":
             guard leaseID != nil, sequence != nil, action == nil, code == nil, text == nil,
                   button == nil, x == nil, y == nil, modifiers == nil, deltaX == nil, deltaY == nil else { return false }

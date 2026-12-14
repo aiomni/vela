@@ -79,11 +79,13 @@ For coding tasks, turn on **Agent watch** and choose agents in **Settings → Wa
 3. On another Mac, install Vela and open **Vela Connect** from **Settings → Remote**, or use a WebRTC browser on your controller device. If the host lists several addresses, select one reachable from the controller and click **Copy address**. Enter that address on the controller. Compare the certificate fingerprint before trusting it; browser users should follow the [certificate setup](docs/advanced.md#connect-remotely) first.
 4. Sign in, choose a display, and control the Mac. One controller can connect at a time.
 
-In Vela Connect, choose **[Immersive control](docs/advanced.md#immersive-control)** to send keyboard shortcuts, mouse clicks, and trackpad scrolling to the remote desktop in full screen. Press **⌃⌥Esc** to return to this Mac and keep the connection open.
+Vela Connect lists successful LAN and VPN sign-ins under **Recent devices**. Select **Remember this device for 30 days** when entering a password to enable **Quick connect**. The Mac’s Keychain holds the revocable credential. Vela Connect never saves the password. Use the device’s **…** menu to forget it.
+
+Select the sliders button or press **⌘,** to open settings in the connection or session window. The toolbar keeps display selection and zoom within reach. Choose **[Immersive control](docs/advanced.md#immersive-control)** for full-screen keyboard and pointer control. Compatible Macs also forward continuous horizontal and vertical trackpad swipes. Hover over the top center of the picture for settings or **Exit immersive control**. Opening settings pauses remote input until you choose **Resume immersive control**. Press **⌃⌥Esc** to exit at any time. The connection stays open.
 
 Use a reachable LAN or VPN address. For access over the internet, see [self-hosted setup](self-host/cloudflare/README.md). Remote access requires Vela to be running in a logged-in session; it does not provide first login after boot or FileVault access. Audio, file transfer, and clipboard sync are not supported.
 
-For viewing controls, touch gestures, virtual displays, and remembered browser sign-in, see the [advanced guide](docs/advanced.md).
+For viewing controls, touch gestures, virtual displays, and remembered sign-in, see the [advanced guide](docs/advanced.md).
 
 ## Turn off physical screens
 

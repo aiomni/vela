@@ -1558,6 +1558,7 @@ public final class RemoteHostService {
             let sdp: String; let displayID: UInt32; let quality: DesktopQuality
             let stream: RemoteStreamFeedback?; let hevc: Bool?
             let immersiveControl: Bool?
+            let trackpadSwipes: Bool?
         }
         guard let offer = try? JSONDecoder().decode(Offer.self, from: body), offer.sdp.utf8.count <= 65536, offer.stream?.isValid != false else {
             return .error("Invalid connection request.", status: 400)
@@ -1640,6 +1641,7 @@ public final class RemoteHostService {
             capture.frameIdentity = peer.frameIdentity
             self.peer = peer; self.controller = token; self.mediaID = UUID().uuidString
             lastHeartbeat = now
+            let allowSwipes = offer.immersiveControl == true && offer.trackpadSwipes == true && DesktopTrackpad.isSupported
             let acknowledge: ((RemoteInputReceipt) -> Bool)? = offer.immersiveControl == true
                 ? { [weak peer] receipt in
                     guard let peer, peer.inputChannelsReady else { return false }
@@ -1649,7 +1651,7 @@ public final class RemoteHostService {
                 guard let self, let peer, self.peer === peer, self.controller == token,
                       self.sessions.validate(token, now: self.now, touch: false) else { return }
                 guard self.inputReady, self.desktopSession == DesktopSessionSnapshot.current() else { self.input.enabled = false; return }
-                self.input.receive(data, pointerChannel: pointer, acknowledge: acknowledge)
+                self.input.receive(data, pointerChannel: pointer, allowSwipes: allowSwipes, acknowledge: acknowledge)
             }
             peer.onInputChannelClosed = { [weak self, weak peer] in
                 guard let self, let peer, self.peer === peer else { return }
@@ -1719,6 +1721,7 @@ public final class RemoteHostService {
             if token == cloudSession { response["pollFeedback"] = "1" }
             if offer.immersiveControl == true {
                 response["immersiveControl"] = "1"
+                if allowSwipes { response["trackpadSwipes"] = "1" }
                 response["computerName"] = Host.current().localizedName ?? "Mac"
             }
             return .json(response)

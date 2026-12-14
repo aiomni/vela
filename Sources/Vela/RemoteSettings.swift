@@ -158,7 +158,7 @@ final class RemoteSettingsController: NSObject {
     }
     @objc private func allowPairing() {
         service?.allowCloudPairing()
-        errorLabel.stringValue = L("Select Pair for internet access in the connected Vela Connect window within one minute.")
+        errorLabel.stringValue = L("In Vela Connect, choose Session settings → Pair for internet access within one minute.")
     }
     @objc private func configureCloud() {
         guard let service, !busy else { return }

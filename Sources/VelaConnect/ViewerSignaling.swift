@@ -11,7 +11,8 @@ struct ViewerRequestError: LocalizedError {
 /// A request uses only the credentials and endpoint captured when it began.
 /// Responses never have permission to close the viewer or change its token.
 struct ViewerTransport {
-    let http: URLSession
+    let http: URLSession?
+    let lan: ViewerLANConnection?
     let cloudData: @Sendable (URLRequest) async throws -> Data
     let baseURL: URL?
     let token: String?
@@ -36,7 +37,7 @@ struct ViewerTransport {
             data = response.body
             status = response.status
         } else {
-            guard let baseURL else { throw RemoteError.message(L("Enter a remote address first.")) }
+            guard let baseURL, let http = lan?.http ?? http else { throw RemoteError.message(L("Enter a remote address first.")) }
             var request = URLRequest(url: baseURL.appendingPathComponent("api/\(path)"))
             request.httpMethod = body == nil ? "GET" : "POST"
             if let body {
@@ -62,7 +63,8 @@ struct ViewerTransport {
 
 @MainActor
 final class ViewerSignaling {
-    private let http: URLSession
+    private let http: URLSession?
+    var lan: ViewerLANConnection? { didSet { baseURL = lan?.endpoint.url } }
     private let cloudData: @Sendable (URLRequest) async throws -> Data
     var baseURL: URL?
     var cloudPair: CloudPair?
@@ -70,14 +72,15 @@ final class ViewerSignaling {
     var token: String?
     private(set) var sessionID = UUID()
     private(set) var generation = UUID()
+    private var logouts: [URL: (id: UUID, task: Task<Void, Never>)] = [:]
 
-    init(http: URLSession, cloudData: @escaping @Sendable (URLRequest) async throws -> Data = { try await CloudHTTP.data($0) }) {
+    init(http: URLSession? = nil, cloudData: @escaping @Sendable (URLRequest) async throws -> Data = { try await CloudHTTP.data($0) }) {
         self.http = http
         self.cloudData = cloudData
     }
 
     private var transport: ViewerTransport {
-        ViewerTransport(http: http, cloudData: cloudData, baseURL: baseURL, token: token, pair: cloudPair, epoch: cloudEpoch)
+        ViewerTransport(http: http, lan: lan, cloudData: cloudData, baseURL: baseURL, token: token, pair: cloudPair, epoch: cloudEpoch)
     }
 
     func invalidatePeer() { generation = UUID() }
@@ -91,8 +94,36 @@ final class ViewerSignaling {
         token = nil
         cloudPair = nil
         cloudEpoch = nil
+        lan = nil
         baseURL = nil
         return previous
+    }
+
+    /// The host may reuse a session token when a device resumes. A fast click
+    /// on the same Mac must not race logout and immediately lose the new session.
+    private func destination(_ baseURL: URL?, _ pair: CloudPair?) -> URL? {
+        if let pair { return pair.endpoint.url.appendingPathComponent(pair.endpoint.hostID.uuidString) }
+        return baseURL
+    }
+
+    @discardableResult
+    func logout(_ previous: ViewerTransport) -> Task<Void, Never>? {
+        guard previous.token != nil, let destination = destination(previous.baseURL, previous.pair) else { return nil }
+        let id = UUID()
+        let pending = logouts[destination]?.task
+        let task = Task { [weak self] in
+            await pending?.value
+            _ = try? await previous.request("logout", body: Data("{}".utf8))
+            if self?.logouts[destination]?.id == id { self?.logouts[destination] = nil }
+        }
+        logouts[destination] = (id, task)
+        return task
+    }
+
+    func waitForLogout(baseURL: URL? = nil, pair: CloudPair? = nil) async throws {
+        let owner = generation
+        if let destination = destination(baseURL, pair) { await logouts[destination]?.task.value }
+        try requireCurrent(owner)
     }
 
     func requireCurrent(_ generation: UUID) throws {

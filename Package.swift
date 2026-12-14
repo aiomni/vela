@@ -42,7 +42,7 @@ let package = Package(
         .executableTarget(name: "VelaConnect", dependencies: ["VelaLocalization", "RemoteCore", "RemoteRTC"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Vela", dependencies: ["VelaResources", "ColorSyncCleanupShared", "RemoteRTC", "VelaLocalization", "LidServiceShared", "RemoteCore", "RemoteServer", "AppUpdateCore"], resources: [.copy("Assets")]),
         .testTarget(name: "VelaLocalizationTests", dependencies: ["VelaLocalization", "VelaResources", "RemoteCore"]),
-        .testTarget(name: "VelaConnectTests", dependencies: ["VelaConnect", "RemoteCore", "RemoteRTC"]),
+        .testTarget(name: "VelaConnectTests", dependencies: ["VelaConnect", "RemoteCore", "RemoteRTC", "RemoteServer"]),
         .testTarget(name: "AppUpdateCoreTests", dependencies: ["AppUpdateCore"]),
         .testTarget(name: "RemoteCoreTests", dependencies: ["RemoteCore"]),
         .testTarget(name: "RemoteServerTests", dependencies: ["RemoteServer", "ColorSyncCleanupShared"])

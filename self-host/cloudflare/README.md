@@ -25,7 +25,7 @@ Deploy this directory in your own Cloudflare account to connect Vela Connect to 
    ```
 
 4. In Vela Settings → Remote, enable remote control, configure its password or Mac account and grant the required macOS permissions. Choose **Configure cloud service…**, enter the HTTPS origin and the enrollment code, then wait for **Cloud service online**. Click **Test TURN** to verify this Mac can allocate a relay address.
-5. On the same LAN, connect from Vela Connect using the host address and its configured password. Verify the certificate fingerprint against Vela Settings. With that desktop session connected, choose **Allow pairing for one minute** on the host. Click **Pair for internet access** in Vela Connect. The first release stores one paired Mac per controller and one controller per host.
+5. On the same LAN, connect from Vela Connect using the host address and its configured password. Verify the certificate fingerprint against Vela Settings. With that desktop session connected, choose **Allow pairing for one minute** on the host. In Vela Connect, choose **Session settings → Pair for internet access**. The first release stores one paired Mac per controller and one controller per host.
 6. From an external network, click **Connect to [Mac name]** in Vela Connect. Keep Vela running and the host awake. The macOS lock screen, capture permissions and the single-controller rule still apply. Disconnect the existing LAN session before testing from another controller.
 
 ## Authentication, release and operations

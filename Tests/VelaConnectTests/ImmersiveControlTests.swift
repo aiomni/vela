@@ -6,22 +6,6 @@ import RemoteCore
 @testable import RemoteRTC
 @testable import VelaConnect
 
-@MainActor
-private final class TestPresentation: ImmersivePresenter {
-    var healthy = true
-    var onKey: ((UInt16, CGEventType, NSEvent.ModifierFlags) -> Bool)?
-    var onPointer: ((NSEvent, CGSize) -> Void)?
-    var onInterrupt: (() -> Void)?
-    var presentations = 0
-    var restorations = 0
-    var failStart = false
-    func start(computer: String) throws {
-        presentations += 1
-        if failStart { throw RemoteError.message("Capture unavailable") }
-    }
-    func stop() { restorations += 1 }
-}
-
 final class ImmersiveControlTests: XCTestCase {
     func testHostMustAcknowledgeFreshRoundTrips() throws {
         var lease = ImmersiveLease(displayID: 55, now: 0)
@@ -234,23 +218,8 @@ extension ImmersiveControlTests {
 extension ImmersiveControlTests {
     @MainActor
     func testWebRTCRoundTripAndBrokenControlPath() async throws {
-        let host = try RemotePeer(sendingVideo: true)
-        let viewer = try RemotePeer(sendingVideo: false)
+        let (host, viewer) = try await immersiveLoopback()
         defer { host.close(); viewer.close() }
-        let offer = try await viewer.makeOffer()
-        let answer = try await host.answer(offer: offer)
-        try await viewer.accept(answer: answer)
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
-        var fromHost = 0, fromViewer = 0
-        while ProcessInfo.processInfo.systemUptime < deadline && (!viewer.inputChannelsReady || !host.inputChannelsReady) {
-            let h = host.localCandidates, v = viewer.localCandidates
-            for candidate in h.dropFirst(fromHost) { try await viewer.add(candidate) }
-            for candidate in v.dropFirst(fromViewer) { try await host.add(candidate) }
-            fromHost = h.count; fromViewer = v.count
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        guard host.inputChannelsReady, viewer.inputChannelsReady else { return XCTFail("WebRTC input channels failed to open") }
-
         let stage = TestPresentation()
         var events = [CGEventType]()
         let receiver = DesktopInput(isolatedDisplay: CGRect(x: 0, y: 0, width: 800, height: 600)) { events.append($0.type) }
@@ -279,6 +248,22 @@ extension ImmersiveControlTests {
         }
         XCTAssertEqual(stage.presentations, 1)
         XCTAssertEqual(stage.onKey?(55, .flagsChanged, .command), true)
+        for _ in 0..<50 where receiver.diagnostics["keysDown"] != 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(receiver.diagnostics["keysDown"], 1)
+        stage.onSettings?()
+        for _ in 0..<50 where receiver.diagnostics["keysDown"] != 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(receiver.diagnostics["keysDown"], 0)
+        XCTAssertTrue(session.inSettings)
+        stage.onResume?()
+        for _ in 0..<100 where stage.presentations < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(stage.presentations, 2)
+        XCTAssertEqual(stage.onKey?(55, .flagsChanged, .command), true)
         let press = try XCTUnwrap(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left))
         stage.onPointer?(try XCTUnwrap(NSEvent(cgEvent: press)), CGSize(width: 800, height: 600))
         try await Task.sleep(for: .milliseconds(1400))
@@ -299,5 +284,85 @@ extension ImmersiveControlTests {
         XCTAssertEqual(stage.restorations, 1)
         XCTAssertEqual(receiver.diagnostics, ["keysDown": 0, "buttonsDown": 0])
         XCTAssertEqual(events.suffix(2), [.flagsChanged, .leftMouseUp])
+    }
+}
+
+extension ImmersiveControlTests {
+    @MainActor
+    func testSettingsReleaseAndRequireNewConfirmationBeforeResuming() throws {
+        let stage = TestPresentation()
+        var sent = [RemoteInput]()
+        var ready = true
+        var ended = 0
+        let control = ImmersiveControl(displayID: 42, computer: "Fixture", presentation: stage,
+            sessionReady: { ready }, send: { sent.append($0); return true }, didEnd: { _ in ended += 1 })
+        defer { control.stop() }
+        control.start()
+        let first = try XCTUnwrap(sent.first?.leaseID)
+        let receipt = RemoteInputReceipt(leaseID: first, sequence: 0, x: 0.5, y: 0.5)
+        control.receive(receipt)
+        XCTAssertEqual(stage.onKey?(12, .keyDown, .command), true)
+        stage.onSettings?()
+        XCTAssertTrue(control.inSettings)
+        XCTAssertEqual(stage.settingsShown, 1)
+        XCTAssertEqual(sent.last?.type, "release")
+        let count = sent.count
+        stage.onSettings?()
+        control.receive(receipt)
+        control.checkConnection()
+        XCTAssertEqual(stage.onKey?(12, .keyUp, .command), false)
+        stage.onSwipe?(RemoteTrackpadSwipe(axis: .vertical, phase: .began, progress: 0), [])
+        ready = false
+        control.checkConnection()
+        XCTAssertFalse(stage.resumeEnabled)
+        stage.onResume?()
+        XCTAssertEqual(sent.count, count)
+        ready = true
+        control.checkConnection()
+        XCTAssertTrue(stage.resumeEnabled)
+        stage.onResume?()
+        XCTAssertTrue(control.requesting)
+        XCTAssertEqual(sent.last?.type, "heartbeat")
+        let next = try XCTUnwrap(sent.last?.leaseID)
+        XCTAssertNotEqual(first, next)
+        control.receive(receipt)
+        XCTAssertEqual(stage.presentations, 1)
+        control.receive(.init(leaseID: next, sequence: 0, x: 0.6, y: 0.4))
+        XCTAssertEqual(stage.presentations, 2)
+        XCTAssertEqual(sent.last?.type, "pointer")
+        XCTAssertEqual(sent.last?.leaseID, next)
+        stage.onSettings?()
+        stage.onExit?()
+        stage.onResume?()
+        XCTAssertEqual(ended, 1)
+        XCTAssertEqual(stage.restorations, 1)
+        XCTAssertEqual(sent.filter { $0.type == "release" }.count, 2)
+        XCTAssertEqual(sent.filter { $0.type == "heartbeat" }.count, 2)
+    }
+
+    @MainActor
+    func testSettingsButtonOwnsMatchedPressWithoutInterceptingRemoteDrags() {
+        let shelf = ImmersiveShelf()
+        let video = NSRect(x: 40, y: 90, width: 1180, height: 600)
+        var settings = 0, exits = 0
+        shelf.onSettings = { settings += 1 }
+        shelf.onExit = { exits += 1 }
+        func route(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat = 0.01) -> Bool {
+            shelf.route(type, button: 0, position: CGPoint(x: x, y: y), video: video)
+        }
+        XCTAssertTrue(route(.mouseMoved, x: 0.5))
+        let buttonX = (shelf.frame.minX + shelf.settings.frame.midX - video.minX) / video.width
+        XCTAssertTrue(route(.leftMouseDown, x: buttonX))
+        XCTAssertTrue(route(.leftMouseUp, x: 0.5))
+        XCTAssertEqual(exits, 0)
+        XCTAssertEqual(settings, 0)
+        XCTAssertTrue(route(.leftMouseDown, x: buttonX))
+        XCTAssertTrue(route(.leftMouseUp, x: buttonX))
+        XCTAssertEqual(settings, 1)
+        XCTAssertFalse(route(.leftMouseDown, x: 0.3, y: 0.2))
+        XCTAssertFalse(route(.leftMouseDragged, x: buttonX))
+        XCTAssertFalse(route(.leftMouseUp, x: buttonX))
+        XCTAssertEqual(settings, 1)
+        XCTAssertEqual(exits, 0)
     }
 }
